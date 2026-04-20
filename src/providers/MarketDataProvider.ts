@@ -21,8 +21,21 @@
 import { logger } from '@/lib/logger';
 import { cache, quoteCacheKey, historicalCacheKey, moversCacheKey, corporateIntelCacheKey } from '@/lib/cache';
 import { guarded, breaker, type ProviderHealth } from './resilience';
+import { withProviderFrame } from '@/lib/marketData/enforcer';
+import * as Kite from './adapters/KiteAdapter';
 import * as IndianAPI from './adapters/IndianAPIAdapter';
 import * as Yahoo from './adapters/YahooAdapter';
+
+// Kite is synchronous/in-process — the "network timeout" for its
+// breaker is just how long we're willing to wait for the tick-store
+// lookup + predicate. 150ms is generous for an O(1) map read.
+const KITE_ENABLED = (process.env.ENABLE_KITE_ADAPTER ?? 'true').toLowerCase() !== 'false';
+
+// Read-side feature flag. When set, the DB tier is tried BEFORE
+// Yahoo — useful once the scheduler has populated
+// market.snapshots_current so we stop hitting Yahoo for symbols
+// already cached in Postgres. Default: false → chain unchanged.
+const USE_POSTGRES_READ = (process.env.USE_POSTGRES ?? 'false').toLowerCase() === 'true';
 import type {
   CorporateIntel,
   DataQuality,
@@ -111,9 +124,29 @@ export async function getLiveSnapshot(
   const key = quoteCacheKey(sym);
   const trail: AttemptLog[] = [];
 
-  // 1. IndianAPI
+  // 0. Kite (WebSocket in-process) — sub-second. Only counted
+  // when Kite returns a USABLE tick (fresh during market hours,
+  // any last-traded tick when market is closed). Cheap miss: no
+  // network, so it's fine to always try first.
+  if (KITE_ENABLED) {
+    const kiteHit = await tryStep('kite', trail, () =>
+      withProviderFrame(() =>
+        guarded('kite', () => Kite.getQuote(sym), { timeoutMs: 150, attempts: 1 }),
+      ),
+    );
+    if (kiteHit) {
+      await cache.set(key, kiteHit);
+      return rejectIfStale(wrap(kiteHit, 'kite', 'live', trail), !!opts.signalCritical);
+    }
+  }
+
+  // 1. IndianAPI — wrapped in provider frame so any downstream
+  // legacy helper with an `assertProviderFrame` guard sees an
+  // authorized context.
   const live = await tryStep('indian', trail, () =>
-    guarded('indian', () => IndianAPI.getQuote(sym), { timeoutMs: 2000, attempts: 3 }),
+    withProviderFrame(() =>
+      guarded('indian', () => IndianAPI.getQuote(sym), { timeoutMs: 2000, attempts: 3 }),
+    ),
   );
   if (live) {
     await cache.set(key, live);
@@ -129,17 +162,36 @@ export async function getLiveSnapshot(
     }
   }
 
+  // Optional PG-read tier — active only when USE_POSTGRES=true AND a
+  // repo is registered. Slots in BEFORE Yahoo so once the scheduler
+  // populates snapshots_current we stop paying the Yahoo round-trip.
+  // Result is still tagged source='db' / quality='stale' so
+  // signalCritical callers reject it — the flag is a latency
+  // optimization, not a quality override.
+  if (USE_POSTGRES_READ && dbRepo.getQuote) {
+    const pgHit = await tryStep('db', trail, async () => {
+      const row = await dbRepo.getQuote!(sym);
+      if (!row) throw new Error('no row for symbol');
+      return row;
+    });
+    if (pgHit) {
+      return rejectIfStale(wrap(pgHit, 'db', 'stale', trail), !!opts.signalCritical);
+    }
+  }
+
   // 3. Yahoo
   const yah = await tryStep('yahoo', trail, () =>
-    guarded('yahoo', () => Yahoo.getQuote(sym), { timeoutMs: 2000, attempts: 2 }),
+    withProviderFrame(() =>
+      guarded('yahoo', () => Yahoo.getQuote(sym), { timeoutMs: 2000, attempts: 2 }),
+    ),
   );
   if (yah) {
     await cache.set(key, yah);
     return rejectIfStale(wrap(yah, 'yahoo', 'fallback-delayed', trail), !!opts.signalCritical);
   }
 
-  // 4. DB
-  const dbHit = await tryStep('db', trail, async () => {
+  // 4. DB (only when flag is off — when it's on we already tried)
+  const dbHit = USE_POSTGRES_READ ? null : await tryStep('db', trail, async () => {
     if (!dbRepo.getQuote) throw new Error('db repo not registered');
     const row = await dbRepo.getQuote(sym);
     if (!row) throw new Error('no row for symbol');
@@ -172,7 +224,7 @@ export async function getHistorical(
   const trail: AttemptLog[] = [];
 
   const primary = await tryStep('indian', trail, () =>
-    guarded('indian', () => IndianAPI.getHistorical(sym, range)),
+    withProviderFrame(() => guarded('indian', () => IndianAPI.getHistorical(sym, range))),
   );
   if (primary && primary.candles.length > 0) {
     await cache.set(key, primary);
@@ -188,7 +240,7 @@ export async function getHistorical(
   }
 
   const yah = await tryStep('yahoo', trail, () =>
-    guarded('yahoo', () => Yahoo.getHistorical(sym, range)),
+    withProviderFrame(() => guarded('yahoo', () => Yahoo.getHistorical(sym, range))),
   );
   if (yah && yah.candles.length > 0) {
     await cache.set(key, yah);
@@ -211,11 +263,11 @@ export async function getHistorical(
 export async function searchSymbols(query: string): Promise<ProviderResponse<SymbolSearchHit[]>> {
   const trail: AttemptLog[] = [];
   const primary = await tryStep('indian', trail, () =>
-    guarded('indian', () => IndianAPI.searchSymbol(query)),
+    withProviderFrame(() => guarded('indian', () => IndianAPI.searchSymbol(query))),
   );
   if (primary && primary.length > 0) return wrap(primary, 'indian', 'live', trail);
   const yah = await tryStep('yahoo', trail, () =>
-    guarded('yahoo', () => Yahoo.searchSymbol(query)),
+    withProviderFrame(() => guarded('yahoo', () => Yahoo.searchSymbol(query))),
   );
   if (yah && yah.length > 0) return wrap(yah, 'yahoo', 'fallback-delayed', trail);
   return wrap([], 'db', 'stale', trail);
@@ -228,7 +280,7 @@ export async function getMovers(opts: GetOptions = {}): Promise<ProviderResponse
   const trail: AttemptLog[] = [];
 
   const primary = await tryStep('indian', trail, () =>
-    guarded('indian', () => IndianAPI.getMovers()),
+    withProviderFrame(() => guarded('indian', () => IndianAPI.getMovers())),
   );
   if (primary) {
     await cache.set(key, primary);
@@ -266,7 +318,7 @@ export async function getCorporateIntel(
   const trail: AttemptLog[] = [];
 
   const primary = await tryStep('indian', trail, () =>
-    guarded('indian', () => IndianAPI.getCorporateIntel(sym)),
+    withProviderFrame(() => guarded('indian', () => IndianAPI.getCorporateIntel(sym))),
   );
   if (primary) {
     await cache.set(key, primary);
@@ -298,7 +350,7 @@ export async function getIndustryPeers(symbol: string): Promise<ProviderResponse
   const sym = symbol.trim().toUpperCase();
   const trail: AttemptLog[] = [];
   const primary = await tryStep('indian', trail, () =>
-    guarded('indian', () => IndianAPI.getIndustryPeers(sym)),
+    withProviderFrame(() => guarded('indian', () => IndianAPI.getIndustryPeers(sym))),
   );
   if (primary) return wrap(primary, 'indian', 'live', trail);
   return wrap([], 'db', 'stale', trail);

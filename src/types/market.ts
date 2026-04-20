@@ -7,7 +7,8 @@
 // ════════════════════════════════════════════════════════════════
 
 export type ProviderSource =
-  | 'indian'   // IndianAPI.in — primary
+  | 'kite'     // Kite WebSocket — sub-second, primary when market open
+  | 'indian'   // IndianAPI.in — primary for REST / off-hours
   | 'cache'    // in-memory snapshot within TTL
   | 'yahoo'    // Yahoo Finance fallback (15m delayed)
   | 'db';      // PostgreSQL last-known — flagged stale

@@ -108,6 +108,14 @@ async function fetchYahooFromHost(host: string, symbol: string): Promise<PriceRe
 }
 
 export async function fetchFromYahoo(symbol: string): Promise<PriceResponse> {
+  // Tripwire: only MarketDataProvider (via withProviderFrame) + the
+  // YahooAdapter that it drives are authorized to call this function.
+  // Mode off by default; set ENFORCE_PROVIDER=warn in staging / throw
+  // in CI/tests to catch regressions.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { assertProviderFrame } = require('./enforcer') as typeof import('./enforcer');
+  assertProviderFrame('fetchFromYahoo');
+
   try {
     const first = await fetchYahooFromHost('query1.finance.yahoo.com', symbol);
     if (first.price != null) return first;

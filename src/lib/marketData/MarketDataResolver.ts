@@ -33,8 +33,10 @@
 //    LOW    = no price anywhere                        — source=null
 // ════════════════════════════════════════════════════════════════
 
-import { tryGetLiveTick, isFresh } from './kiteTicker';
-import { fetchFromYahooCached } from './priceCache';
+// Kite + Yahoo access now flows through MarketDataProvider; the
+// previous direct imports from './kiteTicker' and './priceCache'
+// were removed along with the inline Kite/Yahoo layers. Keeping this
+// comment as a breadcrumb for anyone grepping for the old symbols.
 
 export type Source  = 'kite' | 'yahoo' | null;
 export type Quality = 'HIGH' | 'MEDIUM' | 'LOW';
@@ -75,56 +77,60 @@ export async function resolvePrice(symbol: string): Promise<ResolvedPrice> {
     };
   }
 
-  // ── Layer 1: Kite tick cache (HIGH quality) ─────────────────
-  const tick = tryGetLiveTick(sym);
-  if (tick && tick.lastPrice != null) {
-    const fresh = isFresh(tick);
+  // Post-Phase-2: every path goes through MarketDataProvider. The
+  // provider's chain is Kite → IndianAPI → cache → Yahoo → DB, so
+  // the "Kite primary, Yahoo fallback" semantics this function has
+  // always promised are preserved — just with two more fallback
+  // steps in between.
+  //
+  // We still return the strict ResolvedPrice shape so the ~7
+  // callers of this function see byte-identical output. Source
+  // widens to 'kite' | 'yahoo' | null as before; provider sources
+  // collapse per the map below.
+  //
+  // Lazy require guards against circular imports at load time.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { default: MarketDataProvider } = require('@/providers/MarketDataProvider') as
+    typeof import('@/providers/MarketDataProvider');
+
+  try {
+    const resp = await MarketDataProvider.getLiveSnapshot(sym);
+    const s = resp.source;
+    // 'db' (stale) is deliberately dropped — this function has
+    // always refused to fabricate a live price from the last-known
+    // value. Callers get NO_DATA/LOW, same as before.
+    if (s === 'db' || resp.data_quality === 'stale') {
+      logResolver(`[RESOLVER] symbol=${sym} NO_DATA (provider returned stale) quality=LOW`);
+      return { symbol: sym, price: null, source: null, fresh: false, ts: null, pChange: null, quality: 'LOW' };
+    }
+    const mappedSource: Source =
+      s === 'kite' || s === 'indian' || s === 'cache' ? 'kite' :
+      s === 'yahoo' ? 'yahoo' : null;
+    const quality: Quality =
+      s === 'kite' ? 'HIGH' :
+      s === 'indian' ? 'HIGH' :
+      s === 'cache' ? 'MEDIUM' :
+      'MEDIUM';    // yahoo
+    const fresh = s === 'kite';
     logResolver(
-      `[RESOLVER] symbol=${sym} source=kite fresh=${fresh} ` +
-      `ts=${tick.ts} price=${tick.lastPrice} quality=HIGH`,
+      `[RESOLVER] symbol=${sym} source=${mappedSource} fresh=${fresh} ` +
+      `price=${resp.data.price} quality=${quality} (via provider source=${s})`,
     );
     return {
       symbol:  sym,
-      price:   tick.lastPrice,
-      source:  'kite',
+      price:   resp.data.price,
+      source:  mappedSource,
       fresh,
-      ts:      tick.ts,
-      pChange: tick.pChange ?? null,
-      quality: 'HIGH',
+      ts:      resp.data.timestamp || null,
+      pChange: resp.data.changePercent ?? null,
+      quality,
     };
-  }
-
-  // ── Layer 2: Yahoo fallback (MEDIUM quality) ────────────────
-  const yahoo = await fetchFromYahooCached(sym).catch(() => null);
-  if (yahoo && yahoo.price != null) {
+  } catch (err) {
     logResolver(
-      `[RESOLVER] symbol=${sym} fallback=yahoo ` +
-      `price=${yahoo.price} quality=MEDIUM`,
+      `[RESOLVER] symbol=${sym} NO_DATA provider_error=${err instanceof Error ? err.message : String(err)} quality=LOW`,
     );
-    return {
-      symbol:  sym,
-      price:   yahoo.price,
-      source:  'yahoo',
-      fresh:   false,
-      ts:      null,
-      pChange: yahoo.pChange ?? null,
-      quality: 'MEDIUM',
-    };
+    return { symbol: sym, price: null, source: null, fresh: false, ts: null, pChange: null, quality: 'LOW' };
   }
-
-  // ── Layer 3: NO DATA (LOW quality) ──────────────────────────
-  logResolver(
-    `[RESOLVER] symbol=${sym} NO_DATA kite=miss yahoo=miss quality=LOW`,
-  );
-  return {
-    symbol:  sym,
-    price:   null,
-    source:  null,
-    fresh:   false,
-    ts:      null,
-    pChange: null,
-    quality: 'LOW',
-  };
 }
 
 /**

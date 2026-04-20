@@ -18,6 +18,7 @@
 import cron, { ScheduledTask } from 'node-cron';
 import { logger } from '@/lib/logger';
 import MarketDataProvider from '@/providers/MarketDataProvider';
+import { persistSnapshot } from '@/services/LiveQuoteService';
 import type { ProviderSource } from '@/types/market';
 
 const log = logger.child({ component: 'marketScheduler' });
@@ -66,6 +67,20 @@ async function runPass(label: string): Promise<RunReport> {
         bySource[resp.source] += 1;
         if (resp.data_quality === 'stale') stale += 1;
         succeeded += 1;
+
+        // Persist to Postgres (and MySQL if dual-write is configured).
+        // Wrapped in its own try so a DB hiccup doesn't stop the read
+        // side — the snapshot already went to the in-proc cache.
+        try {
+          await persistSnapshot(resp);
+        } catch (persistErr) {
+          log.warn('scheduler persist failed', {
+            symbol: resp.data.symbol,
+            source: resp.source,
+            quality: resp.data_quality,
+            error: persistErr instanceof Error ? persistErr.message : String(persistErr),
+          });
+        }
       } catch (err) {
         failed += 1;
         log.warn('scheduler quote failed', {

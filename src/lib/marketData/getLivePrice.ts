@@ -72,6 +72,55 @@ export async function getLivePrice(symbol: string): Promise<PriceResponse> {
     return { price: null, source: 'none', error: 'symbol required' };
   }
   const sym = symbol.trim().toUpperCase();
+
+  // Post-Phase-2: delegate to MarketDataProvider. The provider's
+  // chain is Kite → IndianAPI → cache → Yahoo → DB, which matches
+  // this function's old semantics for both live-market (Kite first)
+  // and off-hours (falls through to IndianAPI / Yahoo). The only
+  // subtle mapping is that the legacy "stale: true" flag used to
+  // appear when serving last-known Kite data off-hours; now the
+  // provider treats that as a normal Kite hit (source='kite'), so
+  // we set stale=false unless the provider itself labels it stale.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { default: MarketDataProvider } = require('@/providers/MarketDataProvider') as
+    typeof import('@/providers/MarketDataProvider');
+
+  try {
+    const resp = await MarketDataProvider.getLiveSnapshot(sym);
+    const s = resp.source;
+    const mappedSource: PriceSource =
+      s === 'kite' || s === 'indian' ? 'kite' :
+      s === 'cache' || s === 'yahoo' ? 'yahoo' :
+      'none';
+    console.log(`[DATA] getLivePrice ${sym} source=${s} mapped=${mappedSource} price=${resp.data.price}`);
+    console.log(`[FINAL] ${sym} source=${mappedSource}`);
+    log.debug('getLivePrice via provider', { symbol: sym, providerSource: s, mappedSource, price: resp.data.price });
+    return {
+      price:   resp.data.price || null,
+      change:  resp.data.change,
+      pChange: resp.data.changePercent,
+      volume:  resp.data.volume,
+      open:    resp.data.open,
+      high:    resp.data.high,
+      low:     resp.data.low,
+      close:   resp.data.prevClose,
+      ageMs:   resp.data.timestamp ? Date.now() - resp.data.timestamp : undefined,
+      source:  mappedSource,
+      stale:   resp.data_quality === 'stale',
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log.warn('getLivePrice provider error', { symbol: sym, error: message });
+    return { price: null, source: 'none', error: message };
+  }
+}
+
+// Legacy inner body retained below as a reference for reviewers —
+// DO NOT call; the delegating implementation above is the only
+// path. This function used to contain the Kite → Yahoo ladder
+// directly before Phase-2 consolidation.
+/* istanbul ignore next */ async function _legacy_getLivePrice_reference(symbol: string): Promise<PriceResponse> {
+  const sym = symbol.trim().toUpperCase();
   const flow: string[] = [];
 
   // ── Layer 1: Kite WebSocket — fresh tick (market open path) ──
