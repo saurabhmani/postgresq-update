@@ -39,6 +39,7 @@ const USE_POSTGRES_READ = (process.env.USE_POSTGRES ?? 'false').toLowerCase() ==
 import type {
   CorporateIntel,
   DataQuality,
+  Fundamentals,
   HistoricalRange,
   HistoricalSeries,
   IndustryPeer,
@@ -142,7 +143,9 @@ export async function getLiveSnapshot(
 
   // 1. IndianAPI — wrapped in provider frame so any downstream
   // legacy helper with an `assertProviderFrame` guard sees an
-  // authorized context.
+  // authorized context. Labeled 'near-live' (not 'live') because
+  // REST responses are seconds old, not tick-level — signals
+  // should distinguish the two when judging freshness budgets.
   const live = await tryStep('indian', trail, () =>
     withProviderFrame(() =>
       guarded('indian', () => IndianAPI.getQuote(sym), { timeoutMs: 2000, attempts: 3 }),
@@ -150,7 +153,7 @@ export async function getLiveSnapshot(
   );
   if (live) {
     await cache.set(key, live);
-    return rejectIfStale(wrap(live, 'indian', 'live', trail), !!opts.signalCritical);
+    return rejectIfStale(wrap(live, 'indian', 'near-live', trail), !!opts.signalCritical);
   }
 
   // 2. Cache (skip if forceRefresh)
@@ -228,7 +231,7 @@ export async function getHistorical(
   );
   if (primary && primary.candles.length > 0) {
     await cache.set(key, primary);
-    return rejectIfStale(wrap(primary, 'indian', 'live', trail), !!opts.signalCritical);
+    return rejectIfStale(wrap(primary, 'indian', 'near-live', trail), !!opts.signalCritical);
   }
 
   if (!opts.forceRefresh) {
@@ -265,7 +268,7 @@ export async function searchSymbols(query: string): Promise<ProviderResponse<Sym
   const primary = await tryStep('indian', trail, () =>
     withProviderFrame(() => guarded('indian', () => IndianAPI.searchSymbol(query))),
   );
-  if (primary && primary.length > 0) return wrap(primary, 'indian', 'live', trail);
+  if (primary && primary.length > 0) return wrap(primary, 'indian', 'near-live', trail);
   const yah = await tryStep('yahoo', trail, () =>
     withProviderFrame(() => guarded('yahoo', () => Yahoo.searchSymbol(query))),
   );
@@ -284,7 +287,7 @@ export async function getMovers(opts: GetOptions = {}): Promise<ProviderResponse
   );
   if (primary) {
     await cache.set(key, primary);
-    return rejectIfStale(wrap(primary, 'indian', 'live', trail), !!opts.signalCritical);
+    return rejectIfStale(wrap(primary, 'indian', 'near-live', trail), !!opts.signalCritical);
   }
 
   if (!opts.forceRefresh) {
@@ -322,7 +325,7 @@ export async function getCorporateIntel(
   );
   if (primary) {
     await cache.set(key, primary);
-    return rejectIfStale(wrap(primary, 'indian', 'live', trail), !!opts.signalCritical);
+    return rejectIfStale(wrap(primary, 'indian', 'near-live', trail), !!opts.signalCritical);
   }
 
   if (!opts.forceRefresh) {
@@ -344,6 +347,26 @@ export async function getCorporateIntel(
   throw new StaleDataError(wrap({ symbol: sym, companyName: sym } as CorporateIntel, 'db', 'stale', trail));
 }
 
+// ── getFundamentals ─────────────────────────────────────────────────
+
+export async function getFundamentals(
+  symbol: string,
+  opts: GetOptions = {},
+): Promise<ProviderResponse<Fundamentals>> {
+  const sym = symbol.trim().toUpperCase();
+  const trail: AttemptLog[] = [];
+  const primary = await tryStep('indian', trail, () =>
+    withProviderFrame(() => guarded('indian', () => IndianAPI.getFundamentals(sym))),
+  );
+  if (primary) {
+    return rejectIfStale(wrap(primary, 'indian', 'near-live', trail), !!opts.signalCritical);
+  }
+  // Yahoo does not expose a comparable fundamentals endpoint for Indian
+  // equities; skip to DB. DB tier is optional (not every deployment
+  // stores fundamentals historically).
+  throw new StaleDataError(wrap({ symbol: sym, companyName: sym, asOf: 0 } as Fundamentals, 'db', 'stale', trail));
+}
+
 // ── getIndustryPeers ────────────────────────────────────────────────
 
 export async function getIndustryPeers(symbol: string): Promise<ProviderResponse<IndustryPeer[]>> {
@@ -352,7 +375,7 @@ export async function getIndustryPeers(symbol: string): Promise<ProviderResponse
   const primary = await tryStep('indian', trail, () =>
     withProviderFrame(() => guarded('indian', () => IndianAPI.getIndustryPeers(sym))),
   );
-  if (primary) return wrap(primary, 'indian', 'live', trail);
+  if (primary) return wrap(primary, 'indian', 'near-live', trail);
   return wrap([], 'db', 'stale', trail);
 }
 
@@ -370,6 +393,7 @@ export const MarketDataProvider = {
   searchSymbols,
   getMovers,
   getCorporateIntel,
+  getFundamentals,
   getIndustryPeers,
   getProviderHealth,
   registerDbRepo,

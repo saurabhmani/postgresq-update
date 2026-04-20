@@ -24,6 +24,13 @@ interface EventEnvelope<TName extends string, TPayload> {
   id: string;
   ts: number;
   correlation_id: string;
+  /** Idempotency key — stable across retries of the SAME logical
+   *  event. Consumers dedup on this; publishers derive it from the
+   *  business identity (e.g. `market.snapshot.updated` uses
+   *  `${symbol}:${fetched_at_minute}`). Optional for backward
+   *  compatibility, but publishing without one means at-least-once
+   *  handlers will see duplicates. */
+  idempotency_key?: string;
   payload: TPayload;
 }
 
@@ -95,12 +102,14 @@ export function makeEvent<TName extends EventName>(
   name: TName,
   payload: Extract<QuantorusEvent, { event: TName }>['payload'],
   correlation_id: string,
+  idempotency_key?: string,
 ): Extract<QuantorusEvent, { event: TName }> {
   return {
     event: name,
     id: randomUUID(),
     ts: Date.now(),
     correlation_id,
+    idempotency_key,
     payload,
   } as Extract<QuantorusEvent, { event: TName }>;
 }

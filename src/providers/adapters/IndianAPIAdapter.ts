@@ -28,6 +28,7 @@ import axios, { AxiosError, AxiosInstance } from 'axios';
 import { logger } from '@/lib/logger';
 import type {
   CorporateIntel,
+  Fundamentals,
   HistoricalCandle,
   HistoricalRange,
   HistoricalSeries,
@@ -253,6 +254,63 @@ export async function getCorporateIntel(symbol: string): Promise<CorporateIntel>
     bookValue:     num(raw.bookValue)      || undefined,
     roe:           num(raw.roe)            || undefined,
     debtToEquity:  num(raw.debtToEquity)   || undefined,
+  };
+}
+
+/**
+ * Fundamentals — aggregates valuation, profitability, leverage, growth,
+ * forecasts, and analyst targets into one normalized response.
+ *
+ * We intentionally fan out to three endpoints in parallel — /stock,
+ * /stock_forecasts, /stock_target_price — because no single endpoint
+ * returns everything this interface advertises. Callers get a
+ * best-effort merge; missing fields stay `undefined` (never zeroed).
+ */
+export async function getFundamentals(symbol: string): Promise<Fundamentals> {
+  const sym = symbol.trim().toUpperCase();
+  interface RawForecast {
+    revenue_growth_yoy?: number | string;
+    earnings_growth_yoy?: number | string;
+  }
+  interface RawTarget {
+    target_price?: number | string;
+    rating_avg?: number | string;
+    analyst_count?: number | string;
+  }
+
+  const [stock, forecasts, targets] = await Promise.all([
+    request<RawStock & { pb?: unknown; ps?: unknown; peg?: unknown;
+                         evToEbitda?: unknown; roa?: unknown; roce?: unknown;
+                         netMargin?: unknown; operatingMargin?: unknown;
+                         interestCoverage?: unknown; payoutRatio?: unknown;
+                       }>('/stock', { name: sym }).catch(() => ({} as RawStock)),
+    request<RawForecast>('/stock_forecasts',    { stock_name: sym }).catch(() => ({} as RawForecast)),
+    request<RawTarget>('/stock_target_price', { stock_name: sym }).catch(() => ({} as RawTarget)),
+  ]);
+
+  return {
+    symbol: sym,
+    companyName: stock.companyName ?? sym,
+    pe:            num((stock as RawStock).peRatio) || undefined,
+    pb:            num((stock as { pb?: unknown }).pb) || undefined,
+    ps:            num((stock as { ps?: unknown }).ps) || undefined,
+    peg:           num((stock as { peg?: unknown }).peg) || undefined,
+    evToEbitda:    num((stock as { evToEbitda?: unknown }).evToEbitda) || undefined,
+    roe:           num(stock.roe) || undefined,
+    roa:           num((stock as { roa?: unknown }).roa) || undefined,
+    roce:          num((stock as { roce?: unknown }).roce) || undefined,
+    netMargin:     num((stock as { netMargin?: unknown }).netMargin) || undefined,
+    operatingMargin: num((stock as { operatingMargin?: unknown }).operatingMargin) || undefined,
+    debtToEquity:  num(stock.debtToEquity) || undefined,
+    interestCoverage: num((stock as { interestCoverage?: unknown }).interestCoverage) || undefined,
+    revenueGrowthYoY:  num(forecasts.revenue_growth_yoy)  || undefined,
+    earningsGrowthYoY: num(forecasts.earnings_growth_yoy) || undefined,
+    dividendYield: num(stock.dividendYield) || undefined,
+    payoutRatio:   num((stock as { payoutRatio?: unknown }).payoutRatio) || undefined,
+    analystTargetPrice: num(targets.target_price)  || undefined,
+    analystRatingAvg:   num(targets.rating_avg)    || undefined,
+    analystCount:       num(targets.analyst_count) || undefined,
+    asOf: Date.now(),
   };
 }
 

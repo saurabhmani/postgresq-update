@@ -14,9 +14,10 @@ export type ProviderSource =
   | 'db';      // PostgreSQL last-known — flagged stale
 
 export type DataQuality =
-  | 'live'              // source=indian, fresh
+  | 'live'              // source=kite — sub-second WebSocket tick
+  | 'near-live'         // source=indian — REST, seconds-old, NOT tick-level
   | 'cached-fresh'      // source=cache, within TTL
-  | 'fallback-delayed'  // source=yahoo
+  | 'fallback-delayed'  // source=yahoo (~15 min delayed)
   | 'stale';            // source=db (signal-critical callers MUST reject)
 
 export interface MarketQuote {
@@ -84,6 +85,39 @@ export interface CorporateIntel {
   bookValue?: number;
   roe?: number;
   debtToEquity?: number;
+}
+
+// Fundamentals — richer view than CorporateIntel, built for valuation
+// overlays and long-horizon scoring per Phase-1 spec.
+export interface Fundamentals {
+  symbol: string;
+  companyName: string;
+  // Valuation
+  pe?: number;
+  pb?: number;              // price / book
+  ps?: number;              // price / sales
+  peg?: number;
+  evToEbitda?: number;
+  // Profitability
+  roe?: number;
+  roa?: number;
+  roce?: number;
+  netMargin?: number;       // %
+  operatingMargin?: number; // %
+  // Leverage
+  debtToEquity?: number;
+  interestCoverage?: number;
+  // Growth
+  revenueGrowthYoY?: number;   // %
+  earningsGrowthYoY?: number;  // %
+  // Dividends
+  dividendYield?: number;
+  payoutRatio?: number;
+  // Forecasts + targets (flattened from analyst endpoints)
+  analystTargetPrice?: number;
+  analystRatingAvg?: number;   // 1.0 strong buy → 5.0 strong sell
+  analystCount?: number;
+  asOf: number;                // epoch ms
 }
 
 export interface IndustryPeer {

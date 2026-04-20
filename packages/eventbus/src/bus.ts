@@ -54,9 +54,16 @@ export interface DeadLetterRecord {
 
 const DLQ_MAX = 1000;
 
+// Idempotency cache — tracks keys seen per (event, listener) pair so
+// a retry after a listener already committed doesn't re-execute the
+// side-effect. Bounded size per pair; oldest entries evicted.
+const DEDUP_MAX_PER_KEY = 10_000;
+
 export class InProcessEventBus implements EventBus {
   private readonly emitter = new EventEmitter();
   private readonly dlq: DeadLetterRecord[] = [];
+  // Key: `${eventName}:${handlerIdx}` → Set<idempotency_key>
+  private readonly seen = new Map<string, Set<string>>();
 
   constructor() {
     // EventEmitter warns at 10 listeners by default — we expect many
@@ -64,17 +71,45 @@ export class InProcessEventBus implements EventBus {
     this.emitter.setMaxListeners(100);
   }
 
+  private markSeen(key: string, idk: string): boolean {
+    let set = this.seen.get(key);
+    if (!set) {
+      set = new Set<string>();
+      this.seen.set(key, set);
+    }
+    if (set.has(idk)) return true;   // already processed
+    set.add(idk);
+    if (set.size > DEDUP_MAX_PER_KEY) {
+      // Evict oldest — Set iteration order is insertion order.
+      const first = set.values().next().value;
+      if (first !== undefined) set.delete(first);
+    }
+    return false;
+  }
+
   async publish<E extends QuantorusEvent>(event: E, opts: PublishOptions = {}): Promise<void> {
     const listeners = this.emitter.listeners(event.event) as Array<(e: QuantorusEvent) => Promise<void> | void>;
     // Deliver to each listener with retry independent of the others.
-    await Promise.all(listeners.map(l => this.deliver(event, l, opts.maxAttempts ?? 3)));
+    await Promise.all(listeners.map((l, idx) => this.deliver(event, l, idx, opts.maxAttempts ?? 3)));
   }
 
   private async deliver(
     event: QuantorusEvent,
     handler: (e: QuantorusEvent) => Promise<void> | void,
+    handlerIdx: number,
     maxAttempts: number,
   ): Promise<void> {
+    // Idempotency: if this listener already committed the same
+    // logical event (same idempotency_key), skip silently. The
+    // dedup scope is per (eventName, listenerSlot) so different
+    // services that both subscribe can each run once.
+    if (event.idempotency_key) {
+      const dedupKey = `${event.event}:${handlerIdx}`;
+      if (this.markSeen(dedupKey, event.idempotency_key)) {
+        return;
+      }
+    }
+
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {

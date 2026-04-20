@@ -54,6 +54,69 @@ export const SERVICES = {
       health:     '/health',
     },
   },
+  marketIntelligence: {
+    name: 'market-intelligence',
+    envUrl: 'MARKET_INTELLIGENCE_URL',
+    defaultPort: 4200,
+    routes: {
+      news:       '/news',
+      events:     '/events',
+      health:     '/health',
+    },
+  },
+  alerting: {
+    name: 'alerting',
+    envUrl: 'ALERTING_URL',
+    defaultPort: 4300,
+    routes: {
+      rules:   '/rules',
+      history: '/history',
+      health:  '/health',
+    },
+  },
+  signalEngine: {
+    name: 'signal-engine',
+    envUrl: 'SIGNAL_ENGINE_URL',
+    defaultPort: 4400,
+    routes: {
+      evaluate: '/evaluate',
+      signals:  '/signals',
+      health:   '/health',
+    },
+  },
+  portfolio: {
+    name: 'portfolio',
+    envUrl: 'PORTFOLIO_URL',
+    defaultPort: 4500,
+    routes: {
+      watchlists: '/watchlists',
+      portfolios: '/portfolios',
+      holdings:   '/holdings',
+      health:     '/health',
+    },
+  },
+  identity: {
+    name: 'identity',
+    envUrl: 'IDENTITY_URL',
+    defaultPort: 4600,
+    routes: {
+      login:    '/auth/login',
+      session:  '/auth/session',
+      logout:   '/auth/logout',
+      user:     '/user',
+      health:   '/health',
+    },
+  },
+  reporting: {
+    name: 'reporting',
+    envUrl: 'REPORTING_URL',
+    defaultPort: 4700,
+    routes: {
+      generate: '/generate',
+      report:   '/report',
+      health:   '/health',
+    },
+  },
 } as const;
 
 export type ServiceName = keyof typeof SERVICES;

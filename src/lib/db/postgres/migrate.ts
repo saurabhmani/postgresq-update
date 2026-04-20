@@ -60,6 +60,9 @@ function discoverMigrations(): MigrationFile[] {
   }
   return fs.readdirSync(MIGRATIONS_DIR)
     .filter(f => f.endsWith('.sql'))
+    // Files starting with `_` (e.g. _rollback.sql) are manual-only
+    // helpers, not migrations. Skip them silently.
+    .filter(f => !f.startsWith('_'))
     .sort()
     .map(filename => {
       const m = filename.match(/^(\d+)_/);
