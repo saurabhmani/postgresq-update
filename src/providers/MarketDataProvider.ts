@@ -1,0 +1,326 @@
+// ════════════════════════════════════════════════════════════════
+//  MarketDataProvider — the ONE entry point for all market data
+//
+//  Every engine, service, and API route in Quantorus365 must read
+//  market data through this module. Direct calls to IndianAPI or
+//  Yahoo adapters are forbidden by architectural contract — the
+//  provider owns the fallback chain, the cache, and the quality
+//  labels that signal-critical consumers rely on.
+//
+//  Fallback chain (strict, ordered):
+//    1. IndianAPI (primary)           → source='indian'     quality='live'
+//    2. in-memory cache within TTL    → source='cache'      quality='cached-fresh'
+//    3. Yahoo (15-min delayed)        → source='yahoo'      quality='fallback-delayed'
+//    4. PostgreSQL last-known value   → source='db'         quality='stale'
+//
+//  Signal-critical callers (passing { signalCritical: true }) MUST
+//  reject quality='stale'. When all upstreams fail AND the DB has no
+//  snapshot, a StaleDataError is thrown rather than returning a lie.
+// ════════════════════════════════════════════════════════════════
+
+import { logger } from '@/lib/logger';
+import { cache, quoteCacheKey, historicalCacheKey, moversCacheKey, corporateIntelCacheKey } from '@/lib/cache';
+import { guarded, breaker, type ProviderHealth } from './resilience';
+import * as IndianAPI from './adapters/IndianAPIAdapter';
+import * as Yahoo from './adapters/YahooAdapter';
+import type {
+  CorporateIntel,
+  DataQuality,
+  HistoricalRange,
+  HistoricalSeries,
+  IndustryPeer,
+  MarketSnapshot,
+  MoversResult,
+  ProviderResponse,
+  ProviderSource,
+  SymbolSearchHit,
+} from '@/types/market';
+import { StaleDataError } from '@/types/market';
+
+const log = logger.child({ component: 'MarketDataProvider' });
+
+// The DB layer is intentionally injectable. Today it's a no-op
+// (PostgreSQL cutover is a separate project); once the migration
+// lands, wire this to a real repository module without touching any
+// other call site.
+export interface MarketDataDbRepo {
+  getQuote?(symbol: string): Promise<MarketSnapshot | null>;
+  getHistorical?(symbol: string, range: HistoricalRange): Promise<HistoricalSeries | null>;
+  getMovers?(): Promise<MoversResult | null>;
+  getCorporateIntel?(symbol: string): Promise<CorporateIntel | null>;
+}
+
+let dbRepo: MarketDataDbRepo = {};
+export function registerDbRepo(repo: MarketDataDbRepo): void {
+  dbRepo = repo;
+}
+
+// Options honored by every provider method.
+export interface GetOptions {
+  /** When true, stale (source='db') responses are rejected by throwing. */
+  signalCritical?: boolean;
+  /** When true, skip cache read on the way in (still write on success). */
+  forceRefresh?: boolean;
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────
+
+interface AttemptLog { source: ProviderSource; ok: boolean; error?: string; ms?: number }
+
+function wrap<T>(
+  data: T,
+  source: ProviderSource,
+  quality: DataQuality,
+  trail: AttemptLog[],
+): ProviderResponse<T> {
+  return { data, source, data_quality: quality, fetched_at: Date.now(), trail };
+}
+
+function rejectIfStale<T>(resp: ProviderResponse<T>, signalCritical: boolean): ProviderResponse<T> {
+  if (signalCritical && (resp.data_quality === 'stale' || resp.source === 'db')) {
+    throw new StaleDataError(resp);
+  }
+  return resp;
+}
+
+async function tryStep<T>(
+  source: ProviderSource,
+  trail: AttemptLog[],
+  fn: () => Promise<T>,
+): Promise<T | null> {
+  const started = Date.now();
+  try {
+    const out = await fn();
+    trail.push({ source, ok: true, ms: Date.now() - started });
+    return out;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    trail.push({ source, ok: false, error: message, ms: Date.now() - started });
+    log.warn('provider step failed', { source, error: message });
+    return null;
+  }
+}
+
+// ── getLiveSnapshot / getQuote ──────────────────────────────────────
+
+export async function getLiveSnapshot(
+  symbol: string,
+  opts: GetOptions = {},
+): Promise<ProviderResponse<MarketSnapshot>> {
+  const sym = symbol.trim().toUpperCase();
+  const key = quoteCacheKey(sym);
+  const trail: AttemptLog[] = [];
+
+  // 1. IndianAPI
+  const live = await tryStep('indian', trail, () =>
+    guarded('indian', () => IndianAPI.getQuote(sym), { timeoutMs: 2000, attempts: 3 }),
+  );
+  if (live) {
+    await cache.set(key, live);
+    return rejectIfStale(wrap(live, 'indian', 'live', trail), !!opts.signalCritical);
+  }
+
+  // 2. Cache (skip if forceRefresh)
+  if (!opts.forceRefresh) {
+    const cached = await cache.get<MarketSnapshot>(key);
+    if (cached) {
+      trail.push({ source: 'cache', ok: true });
+      return rejectIfStale(wrap(cached, 'cache', 'cached-fresh', trail), !!opts.signalCritical);
+    }
+  }
+
+  // 3. Yahoo
+  const yah = await tryStep('yahoo', trail, () =>
+    guarded('yahoo', () => Yahoo.getQuote(sym), { timeoutMs: 2000, attempts: 2 }),
+  );
+  if (yah) {
+    await cache.set(key, yah);
+    return rejectIfStale(wrap(yah, 'yahoo', 'fallback-delayed', trail), !!opts.signalCritical);
+  }
+
+  // 4. DB
+  const dbHit = await tryStep('db', trail, async () => {
+    if (!dbRepo.getQuote) throw new Error('db repo not registered');
+    const row = await dbRepo.getQuote(sym);
+    if (!row) throw new Error('no row for symbol');
+    return row;
+  });
+  if (dbHit) {
+    return rejectIfStale(wrap(dbHit, 'db', 'stale', trail), !!opts.signalCritical);
+  }
+
+  throw new StaleDataError(wrap(
+    { symbol: sym, price: 0, ltp: 0, change: 0, changePercent: 0, volume: 0, open: 0, high: 0, low: 0, prevClose: 0, timestamp: 0 } as MarketSnapshot,
+    'db',
+    'stale',
+    trail,
+  ));
+}
+
+/** Convenience alias matching the canonical MarketQuote contract. */
+export const getQuote = getLiveSnapshot;
+
+// ── getHistorical ───────────────────────────────────────────────────
+
+export async function getHistorical(
+  symbol: string,
+  range: HistoricalRange,
+  opts: GetOptions = {},
+): Promise<ProviderResponse<HistoricalSeries>> {
+  const sym = symbol.trim().toUpperCase();
+  const key = historicalCacheKey(sym, range);
+  const trail: AttemptLog[] = [];
+
+  const primary = await tryStep('indian', trail, () =>
+    guarded('indian', () => IndianAPI.getHistorical(sym, range)),
+  );
+  if (primary && primary.candles.length > 0) {
+    await cache.set(key, primary);
+    return rejectIfStale(wrap(primary, 'indian', 'live', trail), !!opts.signalCritical);
+  }
+
+  if (!opts.forceRefresh) {
+    const cached = await cache.get<HistoricalSeries>(key);
+    if (cached) {
+      trail.push({ source: 'cache', ok: true });
+      return rejectIfStale(wrap(cached, 'cache', 'cached-fresh', trail), !!opts.signalCritical);
+    }
+  }
+
+  const yah = await tryStep('yahoo', trail, () =>
+    guarded('yahoo', () => Yahoo.getHistorical(sym, range)),
+  );
+  if (yah && yah.candles.length > 0) {
+    await cache.set(key, yah);
+    return rejectIfStale(wrap(yah, 'yahoo', 'fallback-delayed', trail), !!opts.signalCritical);
+  }
+
+  const dbHit = await tryStep('db', trail, async () => {
+    if (!dbRepo.getHistorical) throw new Error('db repo not registered');
+    const row = await dbRepo.getHistorical(sym, range);
+    if (!row) throw new Error('no series for symbol');
+    return row;
+  });
+  if (dbHit) return rejectIfStale(wrap(dbHit, 'db', 'stale', trail), !!opts.signalCritical);
+
+  throw new StaleDataError(wrap({ symbol: sym, range, candles: [] }, 'db', 'stale', trail));
+}
+
+// ── searchSymbols ───────────────────────────────────────────────────
+
+export async function searchSymbols(query: string): Promise<ProviderResponse<SymbolSearchHit[]>> {
+  const trail: AttemptLog[] = [];
+  const primary = await tryStep('indian', trail, () =>
+    guarded('indian', () => IndianAPI.searchSymbol(query)),
+  );
+  if (primary && primary.length > 0) return wrap(primary, 'indian', 'live', trail);
+  const yah = await tryStep('yahoo', trail, () =>
+    guarded('yahoo', () => Yahoo.searchSymbol(query)),
+  );
+  if (yah && yah.length > 0) return wrap(yah, 'yahoo', 'fallback-delayed', trail);
+  return wrap([], 'db', 'stale', trail);
+}
+
+// ── getMovers ───────────────────────────────────────────────────────
+
+export async function getMovers(opts: GetOptions = {}): Promise<ProviderResponse<MoversResult>> {
+  const key = moversCacheKey();
+  const trail: AttemptLog[] = [];
+
+  const primary = await tryStep('indian', trail, () =>
+    guarded('indian', () => IndianAPI.getMovers()),
+  );
+  if (primary) {
+    await cache.set(key, primary);
+    return rejectIfStale(wrap(primary, 'indian', 'live', trail), !!opts.signalCritical);
+  }
+
+  if (!opts.forceRefresh) {
+    const cached = await cache.get<MoversResult>(key);
+    if (cached) {
+      trail.push({ source: 'cache', ok: true });
+      return rejectIfStale(wrap(cached, 'cache', 'cached-fresh', trail), !!opts.signalCritical);
+    }
+  }
+
+  // Yahoo does not support Indian movers — skip straight to DB.
+  const dbHit = await tryStep('db', trail, async () => {
+    if (!dbRepo.getMovers) throw new Error('db repo not registered');
+    const row = await dbRepo.getMovers();
+    if (!row) throw new Error('no movers');
+    return row;
+  });
+  if (dbHit) return rejectIfStale(wrap(dbHit, 'db', 'stale', trail), !!opts.signalCritical);
+
+  throw new StaleDataError(wrap({ gainers: [], losers: [], mostActive: [] }, 'db', 'stale', trail));
+}
+
+// ── getCorporateIntel ───────────────────────────────────────────────
+
+export async function getCorporateIntel(
+  symbol: string,
+  opts: GetOptions = {},
+): Promise<ProviderResponse<CorporateIntel>> {
+  const sym = symbol.trim().toUpperCase();
+  const key = corporateIntelCacheKey(sym);
+  const trail: AttemptLog[] = [];
+
+  const primary = await tryStep('indian', trail, () =>
+    guarded('indian', () => IndianAPI.getCorporateIntel(sym)),
+  );
+  if (primary) {
+    await cache.set(key, primary);
+    return rejectIfStale(wrap(primary, 'indian', 'live', trail), !!opts.signalCritical);
+  }
+
+  if (!opts.forceRefresh) {
+    const cached = await cache.get<CorporateIntel>(key);
+    if (cached) {
+      trail.push({ source: 'cache', ok: true });
+      return rejectIfStale(wrap(cached, 'cache', 'cached-fresh', trail), !!opts.signalCritical);
+    }
+  }
+
+  const dbHit = await tryStep('db', trail, async () => {
+    if (!dbRepo.getCorporateIntel) throw new Error('db repo not registered');
+    const row = await dbRepo.getCorporateIntel(sym);
+    if (!row) throw new Error('no intel for symbol');
+    return row;
+  });
+  if (dbHit) return rejectIfStale(wrap(dbHit, 'db', 'stale', trail), !!opts.signalCritical);
+
+  throw new StaleDataError(wrap({ symbol: sym, companyName: sym } as CorporateIntel, 'db', 'stale', trail));
+}
+
+// ── getIndustryPeers ────────────────────────────────────────────────
+
+export async function getIndustryPeers(symbol: string): Promise<ProviderResponse<IndustryPeer[]>> {
+  const sym = symbol.trim().toUpperCase();
+  const trail: AttemptLog[] = [];
+  const primary = await tryStep('indian', trail, () =>
+    guarded('indian', () => IndianAPI.getIndustryPeers(sym)),
+  );
+  if (primary) return wrap(primary, 'indian', 'live', trail);
+  return wrap([], 'db', 'stale', trail);
+}
+
+// ── Health surface ──────────────────────────────────────────────────
+
+export function getProviderHealth(): ProviderHealth[] {
+  return breaker.health();
+}
+
+// Default export for ergonomic single-import usage from engines.
+export const MarketDataProvider = {
+  getLiveSnapshot,
+  getQuote,
+  getHistorical,
+  searchSymbols,
+  getMovers,
+  getCorporateIntel,
+  getIndustryPeers,
+  getProviderHealth,
+  registerDbRepo,
+};
+
+export default MarketDataProvider;
