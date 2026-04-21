@@ -1,5 +1,11 @@
 # Phase 3 — Microservices Foundation
 
+**Architecture freeze (Priority 0):** Phase 3 work does NOT start
+until Phase 1 (provider abstraction) and Phase 2 (PostgreSQL cutover)
+are complete. Every service reads normalized data through the
+`MarketDataProvider` contract; the database is PostgreSQL only; Kite
+is broker/execution only.
+
 **Status:** Foundation only. No service extracted yet. Existing UI
 is untouched and keeps running exactly as before.
 
@@ -162,14 +168,17 @@ dependency status so the gateway can degrade gracefully.
 
 ## What blocks Services 2–6
 
-Per the Phase-3 prompt's own preconditions:
+Per the Priority 0 architecture freeze:
 
-- [ ] **Phase 1 Tier 0** — every direct Kite/Yahoo call migrated to
-      `MarketDataProvider`. Today ~7 files still bypass it (see
-      `MIGRATION_PLAYBOOK.md` §2).
+- [ ] **Phase 1 Tier 0** — every direct IndianAPI / Yahoo / Kite call
+      migrated to `MarketDataProvider`. `MarketDataProvider` itself
+      no longer touches Kite; Kite is broker/execution only.
+      See `MIGRATION_PLAYBOOK.md` Tier 0 for the remaining files.
 - [ ] **Phase 2 data migration** — the `snapshotRepo` needs rows in
       `market.snapshots_current` before the DB fallback is useful.
       Run `npm run db:migrate:pg` to create schemas, then backfill.
+- [ ] **Postgres-only reads** — no remaining runtime import of
+      `@/lib/db` in service modules extracted to this workspace.
 
 Once both clear, Services 2–6 follow the same pattern this PR
 establishes:

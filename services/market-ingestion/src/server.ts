@@ -11,27 +11,14 @@
 //    curl "http://localhost:4100/health"
 // ════════════════════════════════════════════════════════════════
 
+// ⚠ ORDER MATTERS: the env loader must run BEFORE any import that
+// consumes process.env (config, providers, adapters). In ESM mode
+// (which tsx defaults to on recent Node versions) all `import`
+// statements are hoisted above inline statements, so a side-effect
+// import is the only way to guarantee the env file is read first.
+import '../../_shared/envLoader';
+
 import http from 'node:http';
-import fs from 'node:fs';
-import path from 'node:path';
-
-// Load .env.local using the same hand-rolled parser used by other
-// CLI entry points in this repo. Must happen BEFORE any import that
-// consumes process.env (config.ts, providers, etc).
-try {
-  const envFile = fs.readFileSync(path.resolve(process.cwd(), '.env.local'), 'utf-8');
-  for (const line of envFile.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eqIdx = trimmed.indexOf('=');
-    if (eqIdx > 0) {
-      const key = trimmed.slice(0, eqIdx).trim();
-      const val = trimmed.slice(eqIdx + 1).trim().replace(/^['"]|['"]$/g, '');
-      if (!process.env[key]) process.env[key] = val;
-    }
-  }
-} catch { /* env file optional */ }
-
 import { loadConfig } from './config';
 import { handleSnapshot, handleHistorical, handleHealth } from './handlers';
 import { ensureCorrelationId, CORRELATION_HEADER } from '@contracts/correlation';

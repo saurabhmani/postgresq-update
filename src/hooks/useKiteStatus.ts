@@ -26,7 +26,11 @@ export interface UseKiteStatusReturn {
   refresh: () => Promise<void>;
 }
 
-const POLL_INTERVAL_MS = 10_000;
+// 30s — the banner only surfaces broker session state; real-time
+// market-data freshness is the provider layer's concern, not this
+// hook's. The previous 10s cadence created a thundering herd on
+// /api/kite/status when multiple pages were mounted.
+const POLL_INTERVAL_MS = 30_000;
 
 // ── Hook ────────────────────────────────────────────────────────
 

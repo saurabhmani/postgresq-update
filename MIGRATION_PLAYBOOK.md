@@ -1,10 +1,17 @@
 # Quantorus365 — MySQL → PostgreSQL Migration Playbook
 
-**Status:** Foundation complete. Parallel-DB phase. **MySQL is still authoritative.**
+**Architecture freeze (Priority 0):** PostgreSQL is the **only** target
+runtime database. MySQL survives only as a one-way source for the
+Phase-2 backfill, after which the `@/lib/db` shim, `mysql2`, and the
+SQL-dialect translation layer are removed.
 
-This document is the operational guide for migrating the 157 MySQL
-touchpoints onto the new Postgres foundation delivered in this PR. It
-is meant to be read end-to-end by the engineer executing the cutover.
+**Status:** Foundation complete. Parallel-DB phase — **MySQL is still
+authoritative in legacy runtime files** until each is migrated to the
+`@/lib/db/postgres` access layer. No new code may import `@/lib/db`.
+
+This document is the operational guide for migrating the remaining
+MySQL touchpoints onto the PostgreSQL foundation. It is meant to be
+read end-to-end by the engineer executing the cutover.
 
 ---
 
@@ -65,24 +72,31 @@ mappings.
 
 ### Tier 0 — BLOCKING (Phase-1 cleanup)
 
-The Phase-2 prompt explicitly states: *"DO NOT start migration if
-provider abstraction is incomplete."* These files bypass
-MarketDataProvider today and must be migrated onto it FIRST, in a
-separate PR, before any Postgres work lands.
+The architecture freeze states: *every market-data read flows through
+`MarketDataProvider`; direct vendor calls from engines/routes/services
+are contract violations.* These files still bypass the provider and
+must be routed through it FIRST, in a separate PR, before any Postgres
+work lands.
 
-| File | Current behavior |
-|---|---|
-| `src/lib/marketData/MarketDataResolver.ts` | direct Kite + Yahoo |
-| `src/lib/marketData/getLivePrice.ts` | direct Kite + Yahoo |
-| `src/lib/marketData/yahooFallbackPoller.ts` | direct Yahoo |
-| `src/lib/marketData/priceCache.ts` | direct Yahoo cache |
-| `src/services/marketQuote.ts` | calls resolver directly |
-| `src/services/marketDataService.ts` | calls Yahoo helpers |
-| `src/app/api/signals/route.ts` | calls resolver directly |
+| File | Current behavior | Target |
+|---|---|---|
+| `src/lib/marketData/MarketDataResolver.ts` | direct Kite + Yahoo | delegate to `MarketDataProvider.getLiveSnapshot` |
+| `src/lib/marketData/getLivePrice.ts` | direct Kite + Yahoo | delegate to `MarketDataProvider.getLiveSnapshot` |
+| `src/lib/marketData/yahooFallbackPoller.ts` | direct Yahoo | delete (Yahoo is only reachable via provider now) |
+| `src/lib/marketData/priceCache.ts` | direct Yahoo cache | delegate to `MarketDataProvider` + `src/lib/cache.ts` |
+| `src/services/marketQuote.ts` | calls resolver directly | `MarketDataProvider.getQuote` |
+| `src/services/marketDataService.ts` | calls Yahoo helpers | `MarketDataProvider` for reads; persistence stays local |
+| `src/services/dataAggregator.ts` | mixed direct calls | `MarketDataProvider` for every snapshot |
+| `src/lib/workers/scheduler.ts` | mixed Kite/Yahoo direct calls + `@/lib/db` | delegate to `src/lib/scheduler.ts` (IST 10-min cadence) |
+| `src/app/api/signals/route.ts` | calls resolver directly | `MarketDataProvider.getLiveSnapshot({ signalCritical: true })` |
 
-**Action:** Route all of these through `MarketDataProvider`
-(use `src/lib/signal-engine/examples/simpleMomentumSignal.ts` as the
-template).
+**Action:** Route all of these through `MarketDataProvider`. The
+provider now enforces the canonical chain `IndianAPI → Cache → Yahoo
+→ PostgreSQL` with a full `ProviderResponse` envelope
+(`provider_name`, `source_type`, `vendor_timestamp`, `freshness_ms`,
+`fallback_reason`, `data_quality`). **Kite is not in the market-data
+chain** — it is retained only in `src/lib/execution/*` for order
+placement and broker callbacks.
 
 ### Tier 1 — Ops & audit (lowest risk, append-only)
 

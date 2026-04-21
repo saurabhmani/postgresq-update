@@ -1,5 +1,9 @@
 # Production Readiness — Status After Max-Safe Batch
 
+**Architecture freeze (Priority 0):**
+IndianAPI primary → Cache → Yahoo fallback → PostgreSQL stale tier.
+PostgreSQL is the only runtime database. Kite is broker/execution only.
+
 **Overall: ~45% → ~75%.** The last 25% is ops + deployments that
 cannot be done from a terminal. Honest breakdown below.
 
@@ -52,12 +56,15 @@ All files compile clean (zero TS diagnostics).
 | Fallback chain with quality labels | ✅ live / near-live / cached-fresh / fallback-delayed / stale |
 | 09:20 warmup · 09:30-15:30 @ 10m · 15:35 post-close | ✅ |
 | Tests (provider selection, fallback, stale) | ✅ vitest suite at `src/__tests__/marketDataProvider.vitest.ts` — run with `npm run test:unit` |
-| Kite assumption removed | ❌ **still Kite-first** (unresolved contradiction with roadmap — see below) |
-| Refactor `dataAggregator.ts` / `marketDataService.ts` through provider | ❌ **only scheduler was refactored** |
+| Kite assumption removed | ✅ Kite dropped from `MarketDataProvider`; retained only for broker/execution module |
+| Canonical response envelope (`provider_name`, `source_type`, `vendor_timestamp`, `freshness_ms`, `fallback_reason`) | ✅ every `ProviderResponse<T>` emits the full set |
+| Refactor `dataAggregator.ts` / `marketDataService.ts` through provider | ❌ **still direct vendor calls** — per `MIGRATION_PLAYBOOK.md` Tier 0 |
 
 **What's missing to reach 100%:**
-- Pick Kite-first vs IndianAPI-first (you; config flip)
-- Refactor `dataAggregator.ts` and `marketDataService.ts` to use MarketDataProvider directly (~2-3 files, medium risk)
+- Refactor `dataAggregator.ts`, `marketDataService.ts`, and the legacy
+  `src/lib/workers/scheduler.ts` to read through `MarketDataProvider`
+- Add CI regression that fails the build on new direct-vendor imports
+  outside `src/providers/**`
 
 ### Phase 2 — ~55% (was ~40%)
 

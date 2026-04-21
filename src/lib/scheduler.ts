@@ -1,115 +1,75 @@
 // ════════════════════════════════════════════════════════════════
-//  Market-data scheduler
+//  Market-data scheduler — 3-TIER REDESIGN
 //
-//  Orchestrates periodic refreshes of the canonical watchlist
-//  through MarketDataProvider. It is the ONLY thing in the system
-//  that should wake up on a clock to pull quotes — everything else
-//  reads from the cache or the provider on demand.
+//  The old scheduler ran per-symbol live snapshot fetches every 10
+//  minutes across the full watchlist. That model does not scale to
+//  500 symbols under any reasonable API budget.
 //
-//  Schedule (IST — cron runs in Asia/Kolkata tz):
-//    09:20               pre-open warmup (1 pull for every symbol)
-//    09:30 → 15:30 @ 10m intraday refresh loop
-//    15:35               post-close sync (persist latest close)
+//  New model (see src/lib/marketData/batchScheduler.ts):
 //
-//  Each run logs:
-//    { processed, succeeded, failed, bySource, stale, elapsedMs }
+//    TIER A  every 10 min   batch quotes + market-wide endpoints
+//    TIER B  every 20 min   trigger-evaluated deep fetches (max 6/cycle)
+//    TIER C  every 60 min   news + historical refresh
+//
+//  Plus:
+//    09:20 IST warmup       one batch call only
+//    15:35 IST post-close   one batch call, persist
+//
+//  All cron jobs are gated by the batchScheduler's internal
+//  budget/cooldown logic — this file is now a thin cron harness.
+//
+//  Backwards compatibility:
+//    configureWatchlist()       — delegates to schedulerConfig.configureTiers
+//    runSchedulerPassOnce()     — alias of runBatchTier() (manual trigger)
+//    startScheduler()           — registers the new cron jobs
+//    stopScheduler()            — unchanged
 // ════════════════════════════════════════════════════════════════
 
 import cron, { ScheduledTask } from 'node-cron';
 import { logger } from '@/lib/logger';
-import MarketDataProvider from '@/providers/MarketDataProvider';
-import { persistSnapshot } from '@/services/LiveQuoteService';
-import type { ProviderSource } from '@/types/market';
+import { configureTiers, getBatchUniverse } from '@/lib/marketData/schedulerConfig';
+import {
+  runBatchTier,
+  runTriggerTier,
+  runIntelTier,
+} from '@/lib/marketData/batchScheduler';
 
 const log = logger.child({ component: 'marketScheduler' });
 
-// Default watchlist — the scheduler shouldn't hardcode the universe.
-// Override via env (comma-separated) or by calling configureWatchlist
-// from the app bootstrap once you've loaded NIFTY 500 from DB.
+// ── Backwards-compatible watchlist API ──────────────────────────────
+// The old entrypoint promoted a single "watchlist" concept. The new
+// model is tiered, but we keep this wrapper so any existing boot
+// code that calls configureWatchlist(symbols) keeps working — we
+// treat the incoming list as Tier 2.
+
 const DEFAULT_WATCHLIST = (process.env.SCHEDULER_WATCHLIST ??
   'RELIANCE,TCS,HDFCBANK,INFY,ICICIBANK,SBIN,HINDUNILVR,ITC,LT,KOTAKBANK')
   .split(',').map(s => s.trim()).filter(Boolean);
 
-let watchlist: string[] = DEFAULT_WATCHLIST;
-
 export function configureWatchlist(symbols: string[]): void {
-  watchlist = [...new Set(symbols.map(s => s.trim().toUpperCase()).filter(Boolean))];
-  log.info('watchlist updated', { count: watchlist.length });
+  const clean = [...new Set(symbols.map(s => s.trim().toUpperCase()).filter(Boolean))];
+  configureTiers({ tier2: clean });
+  log.info('watchlist updated (mapped to tier 2)', { count: clean.length });
 }
 
-// ── Core pass ───────────────────────────────────────────────────────
-
-interface RunReport {
-  label: string;
-  processed: number;
-  succeeded: number;
-  failed: number;
-  stale: number;
-  bySource: Record<ProviderSource, number>;
-  elapsedMs: number;
-}
-
-async function runPass(label: string): Promise<RunReport> {
-  const start = Date.now();
-  const bySource: Record<ProviderSource, number> = { indian: 0, cache: 0, yahoo: 0, db: 0 };
-  let succeeded = 0, failed = 0, stale = 0;
-
-  // Parallelism bounded to keep us well under IndianAPI rate limits.
-  const CONCURRENCY = 4;
-  const queue = [...watchlist];
-
-  const workers = Array.from({ length: CONCURRENCY }, async () => {
-    while (queue.length) {
-      const sym = queue.shift();
-      if (!sym) return;
-      try {
-        const resp = await MarketDataProvider.getLiveSnapshot(sym);
-        bySource[resp.source] += 1;
-        if (resp.data_quality === 'stale') stale += 1;
-        succeeded += 1;
-
-        // Persist to Postgres (and MySQL if dual-write is configured).
-        // Wrapped in its own try so a DB hiccup doesn't stop the read
-        // side — the snapshot already went to the in-proc cache.
-        try {
-          await persistSnapshot(resp);
-        } catch (persistErr) {
-          log.warn('scheduler persist failed', {
-            symbol: resp.data.symbol,
-            source: resp.source,
-            quality: resp.data_quality,
-            error: persistErr instanceof Error ? persistErr.message : String(persistErr),
-          });
-        }
-      } catch (err) {
-        failed += 1;
-        log.warn('scheduler quote failed', {
-          symbol: sym,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
-  });
-
-  await Promise.all(workers);
-
-  const report: RunReport = {
-    label,
-    processed: watchlist.length,
-    succeeded,
-    failed,
-    stale,
-    bySource,
-    elapsedMs: Date.now() - start,
-  };
-  log.info('scheduler pass complete', report);
-  return report;
-}
+// Prime tier2 from env at module load so any caller that never
+// invokes configureWatchlist() still gets the legacy default set.
+configureTiers({ tier2: DEFAULT_WATCHLIST });
 
 // ── Cron registration ───────────────────────────────────────────────
 
 const IST = 'Asia/Kolkata';
 const tasks: ScheduledTask[] = [];
+
+// Guard every handler: node-cron's window is generous, we want
+// strict market-hours gating (09:30 → 15:30 IST).
+function inMarketWindow(): boolean {
+  const now = new Date(new Date().toLocaleString('en-US', { timeZone: IST }));
+  const dow = now.getDay();                    // 0=Sun, 6=Sat
+  if (dow === 0 || dow === 6) return false;
+  const hm = now.getHours() * 60 + now.getMinutes();
+  return hm >= (9 * 60 + 30) && hm <= (15 * 60 + 30);
+}
 
 export function startScheduler(): void {
   if (tasks.length > 0) {
@@ -117,28 +77,64 @@ export function startScheduler(): void {
     return;
   }
 
-  // 09:20 IST — pre-open warmup (populate cache before UI opens)
-  tasks.push(cron.schedule('20 9 * * 1-5', () => { void runPass('warmup'); }, { timezone: IST }));
+  // 09:20 IST — pre-open warmup (single batch call only)
+  tasks.push(cron.schedule('20 9 * * 1-5', () => {
+    void runBatchTier().catch(err => log.error('warmup failed', { err: String(err) }));
+  }, { timezone: IST }));
 
-  // Every 10 min from 09:30 to 15:30 IST, Mon-Fri.
-  // Cron fields: min hour * * dow → "*/10 9-15 * * 1-5" overshoots
-  // the close, so we gate inside the handler as well.
-  tasks.push(
-    cron.schedule('*/10 9-15 * * 1-5', () => {
-      const now = new Date(new Date().toLocaleString('en-US', { timeZone: IST }));
-      const hm = now.getHours() * 60 + now.getMinutes();
-      if (hm < 9 * 60 + 30 || hm > 15 * 60 + 30) return;
-      void runPass('intraday');
-    }, { timezone: IST }),
-  );
+  // ── TIER A — every 10 minutes during market hours ────────────────
+  tasks.push(cron.schedule('*/10 9-15 * * 1-5', () => {
+    if (!inMarketWindow()) return;
+    void runBatchTier().catch(err =>
+      log.error('batch tier failed', { err: String(err) }),
+    );
+  }, { timezone: IST }));
 
-  // 15:35 IST — post-close sync
-  tasks.push(cron.schedule('35 15 * * 1-5', () => { void runPass('post-close'); }, { timezone: IST }));
+  // ── TIER B — every 20 minutes during market hours ────────────────
+  // Offset by 5 min relative to Tier A so Tier B runs AFTER Tier A
+  // writes fresh batch data into cache. (cron semantics: 5,25,45…)
+  tasks.push(cron.schedule('5,25,45 9-15 * * 1-5', () => {
+    if (!inMarketWindow()) return;
+    void runTriggerTier().catch(err =>
+      log.error('trigger tier failed', { err: String(err) }),
+    );
+  }, { timezone: IST }));
+
+  // ── TIER C — every 60 minutes during market hours ────────────────
+  // Offset to :15 past the hour so it doesn't collide with Tier A/B.
+  tasks.push(cron.schedule('15 9-15 * * 1-5', () => {
+    if (!inMarketWindow()) return;
+    void runIntelTier().catch(err =>
+      log.error('intel tier failed', { err: String(err) }),
+    );
+  }, { timezone: IST }));
+
+  // 15:35 IST — post-close sync (single batch call, persists closing prices)
+  tasks.push(cron.schedule('35 15 * * 1-5', () => {
+    void runBatchTier().catch(err =>
+      log.error('post-close failed', { err: String(err) }),
+    );
+  }, { timezone: IST }));
+
+  // Weekend news refresh — once at 09:00 IST Sat/Sun. Purely so the
+  // news cache isn't 2 days stale on Monday morning. One API call.
+  tasks.push(cron.schedule('0 9 * * 0,6', () => {
+    void runIntelTier().catch(err =>
+      log.error('weekend intel failed', { err: String(err) }),
+    );
+  }, { timezone: IST }));
 
   log.info('scheduler started', {
     timezone: IST,
-    watchlist: watchlist.length,
+    batchUniverse: getBatchUniverse().length,
     cronJobs: tasks.length,
+    layout: {
+      batch:    '*/10 9-15 * * 1-5',
+      trigger:  '5,25,45 9-15 * * 1-5',
+      intel:    '15 9-15 * * 1-5',
+      warmup:   '20 9 * * 1-5',
+      postClose:'35 15 * * 1-5',
+    },
   });
 }
 
@@ -148,5 +144,12 @@ export function stopScheduler(): void {
   log.info('scheduler stopped');
 }
 
-// One-shot manual trigger — exposed for ops endpoints and tests.
-export { runPass as runSchedulerPassOnce };
+// ── Backwards-compatible one-shot manual trigger ────────────────────
+// Old code paths (ops endpoints, tests) import `runSchedulerPassOnce`.
+// It now returns the batch-tier report, which is the closest analogue
+// to the old "one full pass" semantics.
+export { runBatchTier as runSchedulerPassOnce };
+
+// Additional manual triggers for the new tiers — useful for tests
+// and admin endpoints.
+export { runBatchTier, runTriggerTier, runIntelTier };

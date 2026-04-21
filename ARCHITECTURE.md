@@ -13,19 +13,69 @@ Five non-negotiable principles:
 
 ---
 
+## Architecture Freeze (Priority 0 — authoritative)
+
+The following is the target architecture. Every code path, doc, and
+env var in this repo converges on these rules. Contradictions are
+bugs.
+
+| Concern | Truth |
+|---|---|
+| **Market-data PRIMARY** | IndianAPI (`src/providers/adapters/IndianAPIAdapter.ts`) |
+| **Market-data CACHE**   | In-memory `Cache` interface (`src/lib/cache.ts`) — Redis-swappable |
+| **Market-data FALLBACK** | Yahoo Finance — delayed (~15 min), policy-controlled via `YAHOO_ENABLED` |
+| **Market-data STALE tier** | PostgreSQL last-known snapshot (`market.snapshots_current`) |
+| **Runtime database** | **PostgreSQL only.** MySQL survives only as a one-way migration source for the Phase-2 backfill |
+| **Kite / Zerodha** | Broker / order-execution ONLY. **Never** a market-data truth source |
+| **Single provider entry point** | `src/providers/MarketDataProvider.ts`. Every engine/route/service reads through it |
+
+### Canonical fallback chain (strict order)
+
+```
+   1. IndianAPI  (PRIMARY, near-live REST)     source='indian'  quality='near-live'
+                 │ failure
+                 ▼
+   2. Cache      (in-memory, 10-min TTL)       source='cache'   quality='cached-fresh'
+                 │ miss
+                 ▼
+   3. Yahoo      (15-min delayed fallback)     source='yahoo'   quality='fallback-delayed'
+                 │ failure / disabled
+                 ▼
+   4. PostgreSQL (last-known snapshot)         source='db'      quality='stale'
+```
+
+Signal-critical callers pass `{ signalCritical: true }`; stale
+(`source='db'`) responses then throw `StaleDataError` rather than
+silently degrading decisions.
+
+### Canonical response envelope
+
+Every call through `MarketDataProvider` returns a `ProviderResponse<T>`
+that carries:
+
+- `provider_name` — `'IndianAPI' | 'Cache' | 'Yahoo Finance' | 'PostgreSQL'`
+- `source_type` — `'primary' | 'cache' | 'fallback' | 'stale'`
+- `fetched_at` — epoch ms the gateway returned
+- `vendor_timestamp` — epoch ms the vendor stamped (0 → unknown; equals `fetched_at`)
+- `freshness_ms` — `fetched_at - vendor_timestamp`, clamped to ≥ 0
+- `fallback_reason` — `null` when primary served, else a short summary of the upstream failures
+- `data_quality` — retained legacy field; see quality labels above
+
+---
+
 ## Engine Architecture
 
 ```
-NSE Public API (live quotes, breadth, options, FII/DII)
+IndianAPI REST (PRIMARY — quotes, historical, movers, corporate intel, fundamentals)
         │
-        ▼ scheduler writes every 60s
-Redis Cache (keyed by instrument, scenario, regime, stance)
+        ▼ MarketDataProvider serves & writes cache
+Cache (in-memory, Redis-swappable; 10-min TTL keyed by symbol × type)
         │
-        ▼ cache miss
-MySQL (candles, instruments, signals, rankings, rejections)
+        ▼ primary failure
+Yahoo Finance (fallback ONLY — ~15-min delayed; disable with YAHOO_ENABLED=false)
         │
-        ▼ no candles
-Yahoo Finance (auto-persisted to MySQL)
+        ▼ fallback failure
+PostgreSQL market.snapshots_current (stale last-known; signalCritical callers reject)
 ```
 
 ### 5-Engine Intelligence Stack
@@ -70,7 +120,7 @@ Market Data → Features → Factor Scores
 
 **Single source of truth for all 25 operational thresholds.**
 
-- Loads from `system_thresholds` MySQL table
+- Loads from `system_thresholds` PostgreSQL table
 - Caches in Redis (TTL 300s) + in-memory (300s)
 - `applyStanceOverrides(cfg, stance)` merges stance adjustments on top
 - `invalidateConfig()` flushes all caches after admin update
@@ -228,20 +278,23 @@ Real scorecard dimensions from DB — no heuristic fallbacks.
 
 ## Data Sources
 
-| Source | Used for | Auth |
-|--------|----------|------|
-| NSE public API | Live quotes, breadth, indices, options | None |
-| MySQL candles | Historical OHLCV, SMA, ATR, correlation | Internal |
-| Yahoo Finance | Historical fallback (auto-persists to MySQL) | None |
-| Redis | Hot cache for all reads | Internal |
+| Source | Role | Used for | Auth |
+|--------|------|----------|------|
+| IndianAPI | PRIMARY | Live quotes, historical OHLCV, movers, corporate intel, fundamentals | `X-Api-Key` header (`INDIAN_API_KEY`) |
+| Cache     | CACHE   | Hot reads between primary fetches | In-memory (Redis-swappable) |
+| Yahoo Finance | FALLBACK | Delayed quotes + historical candles when primary fails | None |
+| PostgreSQL | STALE tier | Last-known snapshots, candles, and all app state | Internal |
+| Kite / Zerodha | BROKER | Order placement, order status, broker callbacks | API key + session (execution only) |
 
-**No broker API. No OAuth tokens. No external broker dependency.**
+**Kite is deliberately excluded from market-data truth.** The
+`KiteAdapter` file remains in the repo for the execution module but
+is not referenced by `MarketDataProvider`.
 
 ---
 
-## MySQL Tables
+## PostgreSQL Tables
 
-### New in this release
+### Quantorus365 operational tables
 | Table | Purpose |
 |-------|---------|
 | `system_thresholds` | All 25 configurable gate values |
@@ -255,17 +308,23 @@ Real scorecard dimensions from DB — no heuristic fallbacks.
 | `strategy_performance` | Win rate by strategy × regime × conviction |
 | `signal_quality_events` | Rejection event log |
 
+### Canonical schemas (migrations 001–008 under `migrations/postgres/`)
+- `auth.*` — users, sessions, audit
+- `master.*` — instruments, aliases, sectors
+- `market.*` — snapshots_current, snapshots_intraday (partitioned), candles, historical_stats
+- `intel.*` — news, corporate_events, forecasts, target_prices
+- `app.*` — watchlists, portfolios, alerts, reports
+- `ops.*` — scheduler_runs, provider_health_logs, dead_letter_events
+
 ---
 
 ## Setup
 
 ```bash
 npm install
-cp .env.local.example .env.local   # fill in DB credentials
-npm run db:migrate                  # base tables (users, sessions, instruments...)
-npm run db:migrate-intel            # intelligence tables
-npm run db:migrate-market           # candle tables
-npm run db:migrate-q365             # new Quantorus365 tables + threshold seed
+cp .env.example .env.local          # fill in PG + IndianAPI + session secrets
+npm run db:migrate:pg               # authoritative PostgreSQL migrations 001–008
+npm run db:check:pg:insert          # UPSERT + JSONB + TIMESTAMPTZ smoke test
 npm run build
 pm2 start ecosystem.config.js --env production
 pm2 save && pm2 startup
@@ -294,11 +353,26 @@ GET /api/admin?action=get_stance
 
 ## Final Validation Checklist
 
-- [ ] No external broker references in src/ — instrument master CDN URL is a public unauthenticated feed
-- [ ] `grep -r "Quant200" src/` → zero results
-- [ ] `grep -r "const MIN_RR\|const MAX_RISK\|const MIN_CONF\|const MIN_DATA" src/services/` → only in systemConfigService.DEFAULTS
+- [ ] `grep -rn "from '@/providers/adapters/\(Yahoo\|IndianAPI\|Kite\)Adapter'" src/ --include="*.ts"`
+      → only results are inside `src/providers/` itself
+- [ ] `grep -rn "from '@/lib/db'" src/ --include="*.ts"` → zero runtime imports
+      (migration tooling under `scripts/` may keep it temporarily)
 - [ ] `system_thresholds` table has 25 rows after migration
 - [ ] All engines import from `systemConfigService`, not hardcoding values
 - [ ] `signal_rejections.approved=0` rows accumulate during market hours
 - [ ] Dashboard shows `market_stance`, `scenario_tag`, `conviction_band`
+- [ ] `ops.scheduler_runs` shows a row per 10-minute cycle during 09:30–15:30 IST
+- [ ] Provider response envelope includes `provider_name`, `source_type`,
+      `vendor_timestamp`, `freshness_ms`, and `fallback_reason` on every return path
 
+## Verifying IndianAPI connectivity
+
+```bash
+# Replace $INDIAN_API_KEY with your key (do NOT commit the key).
+curl -H "X-Api-Key: $INDIAN_API_KEY" "https://stock.indianapi.in/stock?name=RELIANCE"
+curl -H "X-Api-Key: $INDIAN_API_KEY" "https://stock.indianapi.in/trending"
+curl -H "X-Api-Key: $INDIAN_API_KEY" "https://stock.indianapi.in/NSE_most_active"
+```
+
+Keys must never land in source control. See `.env.example` for the full
+list of env vars read by the provider and adapters.

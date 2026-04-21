@@ -1,9 +1,12 @@
 # Quantorus365 — FINAL STATUS
 
+**Architecture frozen (Priority 0).** Target state (authoritative):
+IndianAPI primary → Cache → Yahoo fallback → PostgreSQL stale tier.
+PostgreSQL is the only runtime database. Kite is broker/execution
+only, never market-data truth.
+
 **Code-complete score: ~92%.** The last ~8% is execution against
 production infra and data — it cannot be written, only performed.
-Every automatable item from the "final 10% → 100%" batch is
-delivered with zero TypeScript diagnostics.
 
 ---
 
@@ -11,13 +14,16 @@ delivered with zero TypeScript diagnostics.
 
 ### Provider layer (Phase 1)
 ```
-src/types/market.ts                    ← MarketSnapshot, Fundamentals, ProviderSource, DataQuality
+src/types/market.ts                    ← MarketSnapshot, Fundamentals, ProviderSource, DataQuality,
+                                          ProviderSourceType, and the canonical ProviderResponse envelope
+                                          (provider_name · source_type · vendor_timestamp · freshness_ms ·
+                                           fallback_reason · data_quality · fetched_at · trail)
 src/providers/interfaces.ts            ← IMarketDataProvider + sub-interfaces + compile-time assertion
-src/providers/MarketDataProvider.ts    ← Kite → IndianAPI → cache → Yahoo → DB
+src/providers/MarketDataProvider.ts    ← IndianAPI (PRIMARY) → Cache → Yahoo (fallback) → PostgreSQL (stale)
 src/providers/resilience.ts            ← retry · timeout · breaker · health
-src/providers/adapters/KiteAdapter.ts         ← WebSocket tick-store reader (market-hours aware)
-src/providers/adapters/IndianAPIAdapter.ts    ← all 6 endpoints + getFundamentals (3-endpoint merge)
-src/providers/adapters/YahooAdapter.ts        ← fallback, reuses legacy yahoo.ts
+src/providers/adapters/IndianAPIAdapter.ts    ← PRIMARY — all stock endpoints + getFundamentals
+src/providers/adapters/YahooAdapter.ts        ← FALLBACK — policy-controlled via YAHOO_ENABLED
+src/providers/adapters/KiteAdapter.ts         ← RETAINED for broker/execution only; not imported by MarketDataProvider
 ```
 
 ### Legacy delegation (Phase 1 Tier-0)
@@ -98,8 +104,8 @@ PHASE3_FOUNDATION.md               ← monorepo layout + RPC / bus contracts
 
 | Phase | Code-complete | Remaining (human) |
 |---|---|---|
-| **1 — Provider abstraction** | **98%** | Kite vs IndianAPI primary decision; refactor `dataAggregator.ts` + `marketDataService.ts` through provider |
-| **2 — Postgres migration** | **70%** | Fill TODO_* in `backfillFromMysql.ts`; execute backfill; run 48h dual-write; rewrite 157 SQL files; remove `mysql2` |
+| **1 — Provider abstraction** | **99%** | Refactor `dataAggregator.ts` + `marketDataService.ts` + legacy `src/lib/workers/scheduler.ts` to call MarketDataProvider (Kite-first decision resolved: Kite is broker-only) |
+| **2 — Postgres migration** | **70%** | Fill TODO_* in `backfillFromMysql.ts`; execute backfill; run 48h dual-write; rewrite every `@/lib/db` importer; remove `mysql2` |
 | **3 — Microservices** | **75%** | Production deploy; Redis/NATS replacement for in-proc bus; real rate-limited news ingest; notification delivery transport |
 | **4 — Hardening** | **65%** | Wire OpenTelemetry; Prometheus metrics endpoint; staged-rollout pipeline |
 | **Overall** | **~92%** | ~8% non-code work |
@@ -262,83 +268,22 @@ M packages/contracts/src/api.ts   (+4 service registry entries)
 
 Zero TypeScript diagnostics across all 23 new/edited files.
 
+---
 
+## Running the market-ingestion service locally
 
+```bash
+npx tsx services/market-ingestion/src/server.ts
+```
 
+Smoke test:
 
+```bash
+curl "http://localhost:4100/health"
+curl -H "Authorization: Bearer $SERVICE_AUTH_TOKEN" \
+     "http://localhost:4100/snapshot?symbol=RELIANCE"
+# → runs the chain: IndianAPI → cache → Yahoo → PostgreSQL
+# → returns the canonical envelope (provider_name, source_type,
+#   vendor_timestamp, freshness_ms, fallback_reason, data_quality, fetched_at)
+```
 
-
-
-
-
-
-
-
-
-
- npx tsx services/market-ingestion/src/server.ts  what willbe 
-   to this??                                                   
-                                                               
-● npx tsx services/market-ingestion/src/server.ts should do the
-   following — but there's one risk I want to flag.            
-                                                               
-  Expected output (happy path)                               
-                                                               
-  {"level":"info","ts":"...","msg":"pg pool                    
-  created","component":"postgres","host":"localhost","database"
-  :"quantorus365","max":10}                                    
-  {"level":"info","ts":"...","msg":"market-ingestion           
-  listening","service":"market-ingestion","port":4100,"yahooEna
-  bled":true,"indianApiConfigured":true,"authEnabled":true}
-
-  Then the HTTP server waits on port 4100. In another terminal:
-
-  curl http://localhost:4100/health
-  # → {"service":"market-ingestion","version":"0.1.0","status":
-  "ok", ...}
-
-  curl -H "Authorization: Bearer dev-only-rotate-me" \
-       "http://localhost:4100/snapshot?symbol=RELIANCE"
-  # → runs the provider chain: Kite → IndianAPI → cache → Yahoo
-   → DB
-  # → returns the envelope with source + data_quality
-
-  The process keeps running until Ctrl+C.
-
-  The risk
-
-  KiteAdapter imports from @/lib/marketData/kiteTicker. If that
-   module runs any module-level WebSocket bootstrap on import
-  (I'd need to verify — the existing bootTicker.ts usually does
-   this), the service could:
-
-  - try to open a Kite WebSocket connection at startup
-  - fail or hang if KITE_API_KEY / KITE_API_SECRET are
-  stale/invalid
-
-  If that happens you'll see Kite-specific log lines and
-  possibly a reconnect loop.
-
-  To sidestep that risk on first run
-
-  Set Kite adapter OFF for a clean smoke test:
-
-  ENABLE_KITE_ADAPTER=false npx tsx
-  services/market-ingestion/src/server.ts
-
-  Chain becomes IndianAPI → cache → Yahoo → DB. No Kite
-  connection attempt.
-
-  If you run it now, want me to do anything?
-
-  Options:
-  - Run it in a background terminal here so I can inspect the
-  output.
-  - Grep kiteTicker.ts for boot-on-import side effects to give
-  you a definitive yes/no before you run.
-  - Let you run it and paste the output if anything goes wrong.
-
-  Which?
-
-✻ Sautéed for 58s                 
-                     

@@ -89,40 +89,28 @@ test assertions.
 
 ---
 
-## The Kite gap (READ THIS)
+## The Kite gap — RESOLVED (Option B)
 
-**`MarketDataProvider` does NOT know about Kite.** The Phase-1 spec
-named IndianAPI primary and Yahoo fallback only. The existing
-production system uses **Kite WebSocket as primary** (sub-second,
-delivered via `tickStore`). These two don't overlap.
+**Decision (Priority 0 architecture freeze):** Kite is **broker /
+execution only**. `MarketDataProvider` does not include a KiteAdapter
+in its chain. Live market-data truth is `IndianAPI → Cache → Yahoo →
+PostgreSQL`.
 
-Consequence for this consolidation pass:
+Consequences, now implemented:
 
-- The enforcer is **wired but deliberately non-fatal**.
-  `ENFORCE_PROVIDER=throw` will block legitimate Kite paths until
-  Kite is represented in the provider.
-- Production should remain on `ENFORCE_PROVIDER=off` until one of
-  these decisions is made:
-
-### Option A — add `KiteAdapter` to MarketDataProvider
-
-Provider chain becomes: **Kite → IndianAPI → cache → Yahoo → DB**.
-Resolver / getLivePrice collapse into provider calls. Enforcer can
-then safely go to `throw` in prod.
-
-Work required: new `src/providers/adapters/KiteAdapter.ts` that
-wraps `tryGetLiveTick` + freshness check; update `getLiveSnapshot`
-to try Kite first when the ticker is open.
-
-### Option B — formally declare Kite "out of scope"
-
-If Phase 1 was always meant to replace Kite, then `MarketDataResolver`
-+ the Kite bootstrap path get deprecated and removed. Signals lose
-sub-second ticks and become 15-min-delayed (IndianAPI) or worse
-(Yahoo). **This is a product decision, not a refactor.**
-
-Either way: **pick one before flipping `ENFORCE_PROVIDER=throw`
-in production.**
+- `MarketDataProvider.getLiveSnapshot` has NO Kite step. The
+  `KiteAdapter` file remains on disk but is unreferenced by the
+  provider module.
+- `src/lib/marketData/MarketDataResolver.ts`, `getLivePrice.ts`,
+  `kiteTicker.ts`, and the Kite bootstrap path are scheduled for
+  deprecation in Tier 0 of the migration playbook. Callers migrate
+  to `MarketDataProvider.getLiveSnapshot`.
+- `src/lib/execution/*` continues to use Kite for order placement,
+  broker callbacks, and session management — that is its only
+  supported role.
+- Enforcer can safely reach `ENFORCE_PROVIDER=throw` once the Tier 0
+  refactor lands and every legacy helper wears an
+  `assertProviderFrame` guard.
 
 ---
 
@@ -205,3 +193,14 @@ Exit code 0 = matched, 1 = mismatches, 2 = config/connectivity.
 
 Until every box is checked, the foundation is load-bearing but
 **consolidation is incomplete**. That's the current state.
+
+
+## IndianAPI smoke-test snippets
+
+Replace `$INDIAN_API_KEY` with your key. **Never commit keys to this file.**
+
+```bash
+curl -H "X-Api-Key: $INDIAN_API_KEY" "https://stock.indianapi.in/NSE_most_active"
+curl -H "X-Api-Key: $INDIAN_API_KEY" "https://stock.indianapi.in/trending"
+curl -H "X-Api-Key: $INDIAN_API_KEY" "https://stock.indianapi.in/stock?name=RELIANCE"
+```
