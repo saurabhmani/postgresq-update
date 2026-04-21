@@ -106,11 +106,11 @@ export async function publishAlert(
   await db.query(
     `INSERT INTO q365_alerts
        (alert_id, category, severity, message, source, dedup_key, dedup_hash, payload)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       occurrence_count = occurrence_count + 1,
-       last_seen_at = CURRENT_TIMESTAMP,
-       message = VALUES(message)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (dedup_hash) DO UPDATE SET
+       occurrence_count = q365_alerts.occurrence_count + 1,
+       last_seen_at     = CURRENT_TIMESTAMP,
+       message          = EXCLUDED.message`,
     [alertId, input.category, input.severity, input.message, input.source, input.dedupKey, dedupHash, payload],
   );
 

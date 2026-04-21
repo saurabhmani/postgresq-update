@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ setups: rows });
 
   } catch (err: any) {
-    if (err?.code === 'ER_NO_SUCH_TABLE')
+    if (err?.code === '42P01')
       return NextResponse.json({ setups: [], note: 'Run migrations first' });
     throw err;
   }
@@ -106,13 +106,13 @@ export async function POST(req: NextRequest) {
           (instrument_key, tradingsymbol, exchange, direction, entry_price,
            stop_loss, target1, target2, risk_reward, confidence, timeframe,
            reason, scenario_tag, regime, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE
-          confidence   = VALUES(confidence),
-          entry_price  = VALUES(entry_price),
-          stop_loss    = VALUES(stop_loss),
-          target1      = VALUES(target1),
-          expires_at   = VALUES(expires_at),
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        ON CONFLICT (instrument_key) DO UPDATE SET
+          confidence   = EXCLUDED.confidence,
+          entry_price  = EXCLUDED.entry_price,
+          stop_loss    = EXCLUDED.stop_loss,
+          target1      = EXCLUDED.target1,
+          expires_at   = EXCLUDED.expires_at,
           updated_at   = NOW()
       `, [
         inst.instrument_key, inst.tradingsymbol, inst.exchange,

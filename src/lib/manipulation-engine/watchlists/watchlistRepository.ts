@@ -44,10 +44,10 @@ export async function applyWatchlistChanges(changes: WatchlistChange[]): Promise
         `INSERT INTO q365_manipulation_watchlists
           (symbol, watchlist_type, score_at_add, band_at_add, reason, cooling_off_until)
          VALUES (?, ?, ?, ?, ?, NULL)
-         ON DUPLICATE KEY UPDATE
-           score_at_add = VALUES(score_at_add),
-           band_at_add  = VALUES(band_at_add),
-           reason       = VALUES(reason),
+         ON CONFLICT (symbol, watchlist_type) DO UPDATE SET
+           score_at_add = EXCLUDED.score_at_add,
+           band_at_add  = EXCLUDED.band_at_add,
+           reason       = EXCLUDED.reason,
            cooling_off_until = NULL`,
         [c.symbol, c.watchlistType, c.score ?? 0, c.band ?? 'low', c.reason],
       );

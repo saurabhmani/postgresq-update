@@ -323,7 +323,8 @@ async function saveOneSignal(s: QuantSignal, provenance: EngineProvenance): Prom
        sector, volatility_state,
        portfolio_fit_score, regime_alignment, ltp, pct_change, batch_id,
        engine_phase, engine_version, generation_source, code_build)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     RETURNING id`,
     [
       s.symbol, `NSE_EQ|${s.symbol}`, 'NSE', direction,
       s.timeframe, s.signalType,
@@ -399,8 +400,8 @@ async function saveOneSignal(s: QuantSignal, provenance: EngineProvenance): Prom
 export async function getLatestSignals(limit = 20): Promise<any[]> {
   const result = await db.query(
     `SELECT s.*,
-            GROUP_CONCAT(CASE WHEN r.reason_type = 'reason' THEN r.message END SEPARATOR '||') AS reasons_raw,
-            GROUP_CONCAT(CASE WHEN r.reason_type = 'warning' THEN r.message END SEPARATOR '||') AS warnings_raw
+            STRING_AGG(CASE WHEN r.reason_type = 'reason' THEN r.message END, '||') AS reasons_raw,
+            STRING_AGG(CASE WHEN r.reason_type = 'warning' THEN r.message END, '||') AS warnings_raw
      FROM q365_signals s
      LEFT JOIN q365_signal_reasons r ON r.signal_id = s.id
      WHERE s.status IN ('active', 'watchlist')

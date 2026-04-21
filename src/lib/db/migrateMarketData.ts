@@ -17,43 +17,51 @@ import { db } from '../db';
 
 const DDL_CANDLES = `
   CREATE TABLE IF NOT EXISTS candles (
-    id             INT AUTO_INCREMENT PRIMARY KEY,
+    id             SERIAL PRIMARY KEY,
     instrument_key VARCHAR(150) NOT NULL,
-    candle_type    VARCHAR(15)  NOT NULL    COMMENT 'intraday | eod',
-    interval_unit  VARCHAR(20)  NOT NULL    COMMENT '1minute | 5minute | 1day',
-    ts             DATETIME     NOT NULL,
-    open           DECIMAL(12,2) DEFAULT NULL,
-    high           DECIMAL(12,2) DEFAULT NULL,
-    low            DECIMAL(12,2) DEFAULT NULL,
-    close          DECIMAL(12,2) DEFAULT NULL,
+    candle_type    VARCHAR(15)  NOT NULL,
+    interval_unit  VARCHAR(20)  NOT NULL,
+    ts             TIMESTAMP    NOT NULL,
+    open           NUMERIC(12,2) DEFAULT NULL,
+    high           NUMERIC(12,2) DEFAULT NULL,
+    low            NUMERIC(12,2) DEFAULT NULL,
+    close          NUMERIC(12,2) DEFAULT NULL,
     volume         BIGINT        DEFAULT 0,
     oi             BIGINT        DEFAULT 0,
-    UNIQUE KEY uq_candle (instrument_key, candle_type, interval_unit, ts),
-    KEY idx_candles_key_ts (instrument_key, ts DESC)
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    UNIQUE (instrument_key, candle_type, interval_unit, ts)
+  )
+`;
+
+const DDL_CANDLES_IDX = `
+  CREATE INDEX IF NOT EXISTS idx_candles_key_ts
+  ON candles (instrument_key, ts DESC)
 `;
 
 const DDL_SNAPSHOTS = `
   CREATE TABLE IF NOT EXISTS market_data_snapshots (
-    id             INT AUTO_INCREMENT PRIMARY KEY,
+    id             SERIAL PRIMARY KEY,
     symbol         VARCHAR(50)   NOT NULL,
     instrument_key VARCHAR(150)  NOT NULL,
-    ltp            DECIMAL(12,2) DEFAULT 0,
-    open_price     DECIMAL(12,2) DEFAULT 0,
-    high_price     DECIMAL(12,2) DEFAULT 0,
-    low_price      DECIMAL(12,2) DEFAULT 0,
-    close_price    DECIMAL(12,2) DEFAULT 0,
+    ltp            NUMERIC(12,2) DEFAULT 0,
+    open_price     NUMERIC(12,2) DEFAULT 0,
+    high_price     NUMERIC(12,2) DEFAULT 0,
+    low_price      NUMERIC(12,2) DEFAULT 0,
+    close_price    NUMERIC(12,2) DEFAULT 0,
     volume         BIGINT        DEFAULT 0,
     oi             BIGINT        DEFAULT 0,
-    change_percent DECIMAL(8,4)  DEFAULT 0,
-    change_abs     DECIMAL(12,2) DEFAULT 0,
-    vwap           DECIMAL(12,2) DEFAULT NULL,
+    change_percent NUMERIC(8,4)  DEFAULT 0,
+    change_abs     NUMERIC(12,2) DEFAULT 0,
+    vwap           NUMERIC(12,2) DEFAULT NULL,
     source         VARCHAR(20)   DEFAULT 'nse',
-    snapshot_ts    BIGINT        DEFAULT 0   COMMENT 'Unix ms',
-    updated_at     DATETIME      DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_snapshot_symbol (symbol),
-    KEY idx_snap_updated (updated_at DESC)
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    snapshot_ts    BIGINT        DEFAULT 0,
+    updated_at     TIMESTAMP     DEFAULT NOW(),
+    UNIQUE (symbol)
+  )
+`;
+
+const DDL_SNAPSHOTS_IDX = `
+  CREATE INDEX IF NOT EXISTS idx_market_data_snapshots_updated
+  ON market_data_snapshots (updated_at DESC)
 `;
 
 /**
@@ -62,7 +70,9 @@ const DDL_SNAPSHOTS = `
  */
 export async function migrateMarketData(): Promise<void> {
   await db.query(DDL_CANDLES);
+  await db.query(DDL_CANDLES_IDX);
   await db.query(DDL_SNAPSHOTS);
+  await db.query(DDL_SNAPSHOTS_IDX);
 }
 
 // ── CLI entry ─────────────────────────────────────────────────────

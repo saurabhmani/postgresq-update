@@ -3,8 +3,8 @@
  *
  * Returns lightweight ticker data for the moving strip.
  * Read priority:
- *   1. Redis  stock:{SYMBOL}  — MarketSnapshot written by scheduler (TTL 60s)
- *   2. MySQL  rankings        — pct_change + ltp columns (written by dataSync)
+ *   1. Redis     stock:{SYMBOL}  — MarketSnapshot written by scheduler (TTL 60s)
+ *   2. Postgres  rankings        — pct_change + ltp columns (written by dataSync)
  *
  * Returns top 30 ranked symbols with symbol, price, change%.
  * Response is itself cached at Redis key 'ticker:strip' for 30s
@@ -46,12 +46,8 @@ export async function GET(_req: NextRequest) {
   let source = 'redis';
 
   try {
-    // Pull the top-scoring row per symbol. Dedup happens in JS so we
-    // don't touch only_full_group_by / ONLY_FULL_GROUP_BY / sql_mode
-    // inconsistencies between local MySQL and the prod MariaDB build
-    // (the MAX()+GROUP BY form tripped on prod with a generic 500).
-    // LIMIT is inlined — `LIMIT ?` bound via mysql2 is coerced to a
-    // string on some server/driver combinations and refuses the plan.
+    // Pull the top-scoring row per symbol. Dedup happens in JS.
+    // LIMIT is inlined for simplicity.
     const { rows: universe } = await db.query(`
       SELECT r.tradingsymbol                                           AS symbol,
              COALESCE(r.name, r.tradingsymbol)                         AS name,
@@ -98,7 +94,7 @@ export async function GET(_req: NextRequest) {
         } satisfies TickerItem;
       }
 
-      // Redis miss — use MySQL rankings values
+      // Redis miss — use Postgres rankings values
       source = 'mixed';
       return {
         symbol:         sym,
@@ -111,7 +107,7 @@ export async function GET(_req: NextRequest) {
 
     items = enriched.filter(i => i.ltp > 0 || i.change_percent !== 0);
 
-    if (!items.length) source = 'mysql';
+    if (!items.length) source = 'postgres';
 
   } catch (err: any) {
     console.error('[/api/ticker] DB error:', err?.message, err?.code, err?.sqlMessage);

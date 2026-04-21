@@ -19,12 +19,13 @@ export async function saveSnapshot(snapshot: ManipulationSnapshot): Promise<numb
     `INSERT INTO q365_manipulation_snapshots
       (symbol, snapshot_date, manipulation_score, suspicion_band, feature_json, triggered_events_json, explanation)
      VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       manipulation_score = VALUES(manipulation_score),
-       suspicion_band     = VALUES(suspicion_band),
-       feature_json       = VALUES(feature_json),
-       triggered_events_json = VALUES(triggered_events_json),
-       explanation        = VALUES(explanation)`,
+     ON CONFLICT (symbol, snapshot_date) DO UPDATE SET
+       manipulation_score = EXCLUDED.manipulation_score,
+       suspicion_band     = EXCLUDED.suspicion_band,
+       feature_json       = EXCLUDED.feature_json,
+       triggered_events_json = EXCLUDED.triggered_events_json,
+       explanation        = EXCLUDED.explanation
+     RETURNING id`,
     [
       snapshot.symbol,
       snapshot.snapshotDate,
@@ -36,12 +37,7 @@ export async function saveSnapshot(snapshot: ManipulationSnapshot): Promise<numb
     ],
   );
 
-  // Look up id (upsert doesn't reliably return insertId on MySQL for update path).
-  const { rows } = await db.query<{ id: number }>(
-    `SELECT id FROM q365_manipulation_snapshots WHERE symbol = ? AND snapshot_date = ? LIMIT 1`,
-    [snapshot.symbol, snapshot.snapshotDate],
-  );
-  const snapshotId = (rows[0] as any)?.id ?? (result as any).insertId ?? 0;
+  const snapshotId = result.insertId ?? 0;
 
   // Replace event rows for this (symbol, date) so re-scans don't pile up.
   await db.query(
@@ -126,7 +122,8 @@ export async function saveManipulationPenalty(p: ManipulationPenaltyRecord): Pro
   const result: any = await db.query(
     `INSERT INTO q365_manipulation_penalties
       (signal_id, snapshot_id, confidence_penalty, risk_penalty, rejection_flag, reason)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?)
+     RETURNING id`,
     [
       p.signalId,
       p.snapshotId,

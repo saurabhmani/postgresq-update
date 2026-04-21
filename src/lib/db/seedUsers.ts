@@ -1,15 +1,15 @@
 /**
- * Quantorus365 — Seed Users
- * Adds users to the database.
+ * Quantorus365 — Seed Users (PostgreSQL)
  * Run: npm run db:seed-users
  * Safe to re-run — skips users that already exist.
+ *
+ * Requires in .env.local:
+ *   SEED_ADMIN_PASSWORD, SEED_JOHN_PASSWORD, SEED_PRIYA_PASSWORD
  */
-import mysql from 'mysql2/promise';
 import bcrypt from 'bcryptjs';
 import fs from 'fs';
 import path from 'path';
 
-// Load .env.local
 try {
   const envFile = fs.readFileSync(path.resolve(process.cwd(), '.env.local'), 'utf-8');
   for (const line of envFile.split('\n')) {
@@ -24,9 +24,6 @@ try {
   }
 } catch {}
 
-// ── Define your users here ────────────────────────────────────────
-// Passwords are read from .env.local — never hardcode credentials.
-// Required env vars: SEED_ADMIN_PASSWORD, SEED_JOHN_PASSWORD, SEED_PRIYA_PASSWORD
 function requirePwd(envKey: string): string {
   const v = process.env[envKey];
   if (!v || v.length < 8) {
@@ -40,34 +37,39 @@ const USERS = [
   { email: 'john@quantorus365.in',  name: 'John Doe',   password: requirePwd('SEED_JOHN_PASSWORD'),  role: 'user'  },
   { email: 'priya@quantorus365.in', name: 'Priya Shah', password: requirePwd('SEED_PRIYA_PASSWORD'), role: 'user'  },
 ];
-// ─────────────────────────────────────────────────────────────────
-
 
 async function seedUsers() {
-  const { getMysqlConnectionConfig } = await import('../db');
-  const cfg = getMysqlConnectionConfig();
-  const conn = await mysql.createConnection(cfg);
+  const { pg } = await import('./postgres');
+  const { ensureAllSchemas } = await import('./ensureAllSchemas');
+
+  console.log('Ensuring schemas...');
+  await ensureAllSchemas();
 
   console.log('Seeding users...\n');
 
   for (const u of USERS) {
-    const [existing] = await conn.execute<any[]>(
-      `SELECT id FROM users WHERE email = ?`, [u.email]
+    const { rows: existing } = await pg.query<{ id: number }>(
+      `SELECT id FROM users WHERE email = $1`,
+      [u.email],
     );
-    if ((existing as any[]).length > 0) {
+    if (existing.length > 0) {
       console.log(`⏭  Skipped  ${u.email} (already exists)`);
       continue;
     }
     const hash = await bcrypt.hash(u.password, 12);
-    await conn.execute(
-      `INSERT INTO users (email, name, password_hash, role, is_active) VALUES (?, ?, ?, ?, 1)`,
-      [u.email, u.name, hash, u.role]
+    await pg.query(
+      `INSERT INTO users (email, name, password_hash, role, is_active)
+       VALUES ($1, $2, $3, $4, TRUE)`,
+      [u.email, u.name, hash, u.role],
     );
     console.log(`✓  Created  ${u.email}  [${u.role}]`);
   }
 
   console.log('\n✅ Done.');
-  await conn.end();
+  await pg.close();
 }
 
-seedUsers().catch(err => { console.error(err); process.exit(1); });
+seedUsers().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

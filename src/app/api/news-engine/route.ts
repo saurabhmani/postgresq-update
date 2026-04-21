@@ -401,11 +401,13 @@ async function seedDemoNewsData(): Promise<number> {
 
       // Insert event
       const eventResult: any = await dbConn.query(
-        `INSERT IGNORE INTO q365_news_events
+        `INSERT INTO q365_news_events
           (source_id, external_id, dedup_hash, title, body, url, category, sentiment,
            sentiment_score, published_at, fetched_at, symbols_json, sectors_json,
            macro_factors_json, commodities_json, is_processed)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, '[]', '[]', 1)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, '[]', '[]', 1)
+         ON CONFLICT (dedup_hash) DO NOTHING
+         RETURNING id`,
         [
           e.source, `demo-${dedupHash.slice(0, 16)}`, dedupHash, e.title, e.body,
           `https://example.com/news/${dedupHash.slice(0, 12)}`, e.category, e.sentiment,
@@ -418,7 +420,7 @@ async function seedDemoNewsData(): Promise<number> {
 
       // Insert matching score row
       await dbConn.query(
-        `INSERT IGNORE INTO q365_news_scores
+        `INSERT INTO q365_news_scores
           (news_event_id, symbol, trust_score, trust_tier,
            sentiment_score, sentiment_magnitude, sentiment_direction,
            importance_score, novelty_score, novelty_is_breaking,
@@ -426,7 +428,8 @@ async function seedDemoNewsData(): Promise<number> {
            manipulation_score, manipulation_flags_json,
            symbol_impact_score, event_risk_score, manipulation_risk_boost,
            dimensions_json, scored_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, '{}', NOW())`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, '{}', NOW())
+         ON CONFLICT DO NOTHING`,
         [
           eventId, e.symbol,
           e.source === 'finnhub' ? 82 : e.source === 'rss_et' ? 75 : e.source === 'rss_mc' ? 72 : 55,

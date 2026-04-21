@@ -62,8 +62,12 @@ async function seedRankingsFromYahoo(): Promise<{ inserted: number; message: str
       try {
         await db.query(
           `INSERT INTO rankings (instrument_key,tradingsymbol,name,exchange,score,rank_position,pct_change,ltp,volume)
-           VALUES (?,?,?,?,?,?,?,?,?)
-           ON DUPLICATE KEY UPDATE score=VALUES(score),ltp=VALUES(ltp),pct_change=VALUES(pct_change),volume=VALUES(volume)`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+           ON CONFLICT (instrument_key) DO UPDATE SET
+             score      = EXCLUDED.score,
+             ltp        = EXCLUDED.ltp,
+             pct_change = EXCLUDED.pct_change,
+             volume     = EXCLUDED.volume`,
           [key, sym, sym, 'NSE', score, pos, pct, ltp, vol]
         );
         inserted++;
@@ -109,7 +113,7 @@ export async function syncRankingsFromNse(): Promise<{ inserted: number; message
 
   if (!prepared.length) return { inserted: 0, message: 'No valid symbols from live movers feed.' };
   try { await db.query(`DELETE FROM rankings`); } catch (e: any) {
-    if (e?.code === 'ER_NO_SUCH_TABLE') return { inserted: 0, message: 'rankings table missing — run migrations.' };
+    if (e?.code === '42P01') return { inserted: 0, message: 'rankings table missing — run migrations.' };
     throw e;
   }
   for (const r of prepared) {
@@ -153,10 +157,10 @@ export async function syncInstrumentsFromCdn(ex: ExchangeKey): Promise<{ inserte
     }
     if (!vals.length) continue;
     try {
-      await db.query(`INSERT INTO instruments (instrument_key,exchange,tradingsymbol,name,instrument_type,is_active) VALUES ${vals.join(',')} ON DUPLICATE KEY UPDATE tradingsymbol=VALUES(tradingsymbol),name=VALUES(name),instrument_type=VALUES(instrument_type),is_active=VALUES(is_active)`, params);
+      await db.query(`INSERT INTO instruments (instrument_key,exchange,tradingsymbol,name,instrument_type,is_active) VALUES ${vals.join(',')} ON CONFLICT (instrument_key) DO UPDATE SET tradingsymbol=EXCLUDED.tradingsymbol,name=EXCLUDED.name,instrument_type=EXCLUDED.instrument_type,is_active=EXCLUDED.is_active`, params);
       inserted += vals.length;
     } catch (e: any) {
-      if (e?.code === 'ER_NO_SUCH_TABLE') return { inserted: 0, message: 'instruments table missing — run migrations.' };
+      if (e?.code === '42P01') return { inserted: 0, message: 'instruments table missing — run migrations.' };
       throw e;
     }
   }

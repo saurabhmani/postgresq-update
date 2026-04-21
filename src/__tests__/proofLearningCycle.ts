@@ -47,7 +47,7 @@ function table(rows: any[], cols: string[]) {
 async function tableExists(name: string): Promise<boolean> {
   const { rows } = await db.query(
     `SELECT COUNT(*) AS n FROM information_schema.tables
-      WHERE table_schema = DATABASE() AND table_name = ?`,
+      WHERE table_schema = current_schema() AND table_name = ?`,
     [name],
   );
   return Number((rows[0] as any).n) > 0;
@@ -55,7 +55,7 @@ async function tableExists(name: string): Promise<boolean> {
 
 (async () => {
   console.log(`Generated: ${new Date().toISOString()}`);
-  console.log(`Database:  ${process.env.MYSQL_DATABASE ?? '(from DATABASE_URL)'}`);
+  console.log(`Database:  ${process.env.PGDATABASE ?? '(from POSTGRES_URL)'}`);
 
   // ──────────────────────────────────────────────────────────────
   // 1. Recent signals (last 2 days)

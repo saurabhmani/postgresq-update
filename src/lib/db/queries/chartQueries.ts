@@ -127,30 +127,29 @@ export const CHART_CANDLES_RANGE = `
 /**
  * Q4 — Aggregate intraday 1-minute bars into N-minute bars on the fly.
  * Useful when a specific interval (e.g. 3minute) is not stored directly.
- * Uses MySQL FLOOR() on UNIX_TIMESTAMP to bucket timestamps.
+ * Buckets timestamps via EXTRACT(EPOCH FROM ts).
  *
- * params: [bucket_seconds, instrument_key, candle_type, limit]
- * example for 5-minute from 1-minute: bucket_seconds = 300
+ * params: [bucket_sec, bucket_sec, instrument_key, candle_type, bucket_sec, limit]
+ * example for 5-minute from 1-minute: bucket_sec = 300
  */
 export const CHART_CANDLES_AGGREGATED = `
   SELECT
-    FROM_UNIXTIME(
-      FLOOR(UNIX_TIMESTAMP(ts) / ?) * ?
+    to_timestamp(
+      FLOOR(EXTRACT(EPOCH FROM ts) / ?) * ?
     )                             AS ts,
-    SUBSTRING_INDEX(GROUP_CONCAT(open  ORDER BY ts ASC), ',', 1)  AS open,
+    (ARRAY_AGG(open  ORDER BY ts ASC))[1]  AS open,
     MAX(high)                     AS high,
     MIN(low)                      AS low,
-    SUBSTRING_INDEX(GROUP_CONCAT(close ORDER BY ts DESC), ',', 1) AS close,
+    (ARRAY_AGG(close ORDER BY ts DESC))[1] AS close,
     SUM(volume)                   AS volume,
     SUM(oi)                       AS oi
   FROM candles
   WHERE instrument_key = ?
     AND candle_type    = ?
-  GROUP BY FLOOR(UNIX_TIMESTAMP(ts) / ?)
+  GROUP BY FLOOR(EXTRACT(EPOCH FROM ts) / ?)
   ORDER BY ts DESC
   LIMIT ?
 `;
-// params: [bucket_sec, bucket_sec, instrument_key, candle_type, bucket_sec, limit]
 
 /**
  * Q5 — Latest single candle (for LTP when Redis is cold).

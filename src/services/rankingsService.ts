@@ -279,7 +279,7 @@ async function fetchFromMySQL(
     });
     return { rows: entries, total };
   } catch (err: any) {
-    if (err?.code === 'ER_NO_SUCH_TABLE') return { rows: [], total: 0 };
+    if (err?.code === '42P01') return { rows: [], total: 0 };
     throw err;
   }
 }

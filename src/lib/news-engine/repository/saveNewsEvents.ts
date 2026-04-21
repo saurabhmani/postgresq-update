@@ -30,7 +30,8 @@ export async function saveNewsEvents(events: NewsEvent[]): Promise<NewsEvent[]> 
             symbols_json, sectors_json, macro_factors_json, commodities_json,
             is_processed)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE updated_at = NOW()`,
+         ON CONFLICT (dedup_hash) DO UPDATE SET updated_at = NOW()
+         RETURNING id`,
         [
           event.sourceId,
           event.externalId,
@@ -52,7 +53,6 @@ export async function saveNewsEvents(events: NewsEvent[]): Promise<NewsEvent[]> 
       );
 
       const eventId = result.insertId;
-      // insertId is 0 on duplicate key update (no new row)
       if (!eventId) continue;
 
       inserted.push({ ...event, id: eventId });
@@ -63,7 +63,7 @@ export async function saveNewsEvents(events: NewsEvent[]): Promise<NewsEvent[]> 
           `INSERT INTO q365_news_entity_links
              (news_event_id, entity_type, entity_value, confidence, match_method)
            VALUES (?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE confidence = VALUES(confidence)`,
+           ON CONFLICT (news_event_id, entity_type, entity_value) DO UPDATE SET confidence = EXCLUDED.confidence`,
           [
             eventId,
             entity.entityType,

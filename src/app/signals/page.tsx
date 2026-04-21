@@ -600,12 +600,22 @@ export default function SignalsPage() {
       }
     } catch { /* fall through — if we can't read, don't auto-run */ }
 
-    if (ageMin == null || ageMin <= 15 || !marketOpen) {
-      pushLog(`[AUTO] signals fresh (age=${ageMin ?? '?'}m, market_open=${marketOpen}) — skipping auto-run`);
+    // Trigger the pipeline when the DB is empty (ageMin == null) OR the
+    // last signal is older than 15 minutes. Running it even when the
+    // market is closed is safe — the engine uses the most recent closing
+    // candles, so a fresh install or a weekend page load still produces
+    // something to render.
+    const needsRun = ageMin == null || ageMin > 15;
+    if (!needsRun) {
+      pushLog(`[AUTO] signals fresh (age=${ageMin}m, market_open=${marketOpen}) — skipping auto-run`);
       return;
     }
 
-    pushLog(`[AUTO] signals stale (age=${ageMin}m) — auto-running pipeline in background`);
+    pushLog(
+      ageMin == null
+        ? `[AUTO] no signals in database — auto-running pipeline in background`
+        : `[AUTO] signals stale (age=${ageMin}m) — auto-running pipeline in background`,
+    );
     try {
       const res = await fetch('/api/run-signal-engine', { method: 'POST' });
       if (!res.ok) {

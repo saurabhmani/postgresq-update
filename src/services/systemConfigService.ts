@@ -243,8 +243,9 @@ export async function seedThresholds(): Promise<void> {
   const entries = Object.entries(DEFAULTS);
   for (const [k, v] of entries) {
     await db.query(`
-      INSERT IGNORE INTO system_thresholds (key_name, key_value, description)
+      INSERT INTO system_thresholds (key_name, key_value, description)
       VALUES (?, ?, ?)
+      ON CONFLICT (key_name) DO NOTHING
     `, [k, String(v), `Default: ${v}`]).catch(() => {});
   }
 }

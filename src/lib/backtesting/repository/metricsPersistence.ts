@@ -22,7 +22,7 @@ export async function saveBacktestMetrics(
     await db.query(
       `INSERT INTO backtest_metrics (run_id, metric_key, metric_value, metric_unit, category, description)
        VALUES (?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE metric_value=VALUES(metric_value)`,
+       ON CONFLICT (run_id, metric_key) DO UPDATE SET metric_value=EXCLUDED.metric_value`,
       [runId, m.metricKey, m.metricValue, m.metricUnit, m.category, m.description],
     );
   }
@@ -228,20 +228,20 @@ export async function savePerformanceMetrics(
        trading_days, ms_per_trading_day,
        preload_ms, simulation_ms, avg_ms_per_symbol, max_ms_per_symbol, concurrency)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       total_runtime_ms=VALUES(total_runtime_ms),
-       memory_rss_mb=VALUES(memory_rss_mb),
-       memory_heap_mb=VALUES(memory_heap_mb),
-       signals_per_sec=VALUES(signals_per_sec),
-       trades_per_sec=VALUES(trades_per_sec),
-       symbols_processed=VALUES(symbols_processed),
-       trading_days=VALUES(trading_days),
-       ms_per_trading_day=VALUES(ms_per_trading_day),
-       preload_ms=VALUES(preload_ms),
-       simulation_ms=VALUES(simulation_ms),
-       avg_ms_per_symbol=VALUES(avg_ms_per_symbol),
-       max_ms_per_symbol=VALUES(max_ms_per_symbol),
-       concurrency=VALUES(concurrency)`,
+     ON CONFLICT (run_id) DO UPDATE SET
+       total_runtime_ms=EXCLUDED.total_runtime_ms,
+       memory_rss_mb=EXCLUDED.memory_rss_mb,
+       memory_heap_mb=EXCLUDED.memory_heap_mb,
+       signals_per_sec=EXCLUDED.signals_per_sec,
+       trades_per_sec=EXCLUDED.trades_per_sec,
+       symbols_processed=EXCLUDED.symbols_processed,
+       trading_days=EXCLUDED.trading_days,
+       ms_per_trading_day=EXCLUDED.ms_per_trading_day,
+       preload_ms=EXCLUDED.preload_ms,
+       simulation_ms=EXCLUDED.simulation_ms,
+       avg_ms_per_symbol=EXCLUDED.avg_ms_per_symbol,
+       max_ms_per_symbol=EXCLUDED.max_ms_per_symbol,
+       concurrency=EXCLUDED.concurrency`,
     [
       runId, perf.totalRuntimeMs, perf.memoryRssMb, perf.memoryHeapMb,
       perf.signalsPerSec, perf.tradesPerSec, perf.symbolsProcessed,
@@ -304,10 +304,10 @@ export async function saveNewsAnalytics(
       `INSERT INTO backtest_news_analytics
         (run_id, bucket, trades, win_rate, expectancy_r, avg_mfe, avg_mae, profit_factor, avg_conf_mod, insight)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         trades=VALUES(trades), win_rate=VALUES(win_rate), expectancy_r=VALUES(expectancy_r),
-         avg_mfe=VALUES(avg_mfe), avg_mae=VALUES(avg_mae), profit_factor=VALUES(profit_factor),
-         avg_conf_mod=VALUES(avg_conf_mod), insight=VALUES(insight)`,
+       ON CONFLICT (run_id, bucket) DO UPDATE SET
+         trades=EXCLUDED.trades, win_rate=EXCLUDED.win_rate, expectancy_r=EXCLUDED.expectancy_r,
+         avg_mfe=EXCLUDED.avg_mfe, avg_mae=EXCLUDED.avg_mae, profit_factor=EXCLUDED.profit_factor,
+         avg_conf_mod=EXCLUDED.avg_conf_mod, insight=EXCLUDED.insight`,
       [runId, a.bucket, a.trades, a.winRate, a.expectancyR, a.avgMFE, a.avgMAE, a.profitFactor, a.avgConfMod, a.insight],
     );
   }
@@ -328,12 +328,12 @@ export async function saveNewsEffectiveness(
        baseline_expectancy_r, news_aware_expectancy_r, expectancy_delta,
        news_effectiveness_score, news_adds_value, summary)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       baseline_win_rate=VALUES(baseline_win_rate), news_aware_win_rate=VALUES(news_aware_win_rate),
-       win_rate_delta=VALUES(win_rate_delta), baseline_expectancy_r=VALUES(baseline_expectancy_r),
-       news_aware_expectancy_r=VALUES(news_aware_expectancy_r), expectancy_delta=VALUES(expectancy_delta),
-       news_effectiveness_score=VALUES(news_effectiveness_score),
-       news_adds_value=VALUES(news_adds_value), summary=VALUES(summary)`,
+     ON CONFLICT (run_id) DO UPDATE SET
+       baseline_win_rate=EXCLUDED.baseline_win_rate, news_aware_win_rate=EXCLUDED.news_aware_win_rate,
+       win_rate_delta=EXCLUDED.win_rate_delta, baseline_expectancy_r=EXCLUDED.baseline_expectancy_r,
+       news_aware_expectancy_r=EXCLUDED.news_aware_expectancy_r, expectancy_delta=EXCLUDED.expectancy_delta,
+       news_effectiveness_score=EXCLUDED.news_effectiveness_score,
+       news_adds_value=EXCLUDED.news_adds_value, summary=EXCLUDED.summary`,
     [
       runId, data.baselineWinRate, data.newsAwareWinRate, data.winRateDelta,
       data.baselineExpectancyR, data.newsAwareExpectancyR, data.expectancyDelta,

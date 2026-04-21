@@ -33,7 +33,8 @@ export async function saveSignal(row: SignalRow): Promise<number | null> {
     const result = await db.query(
       `INSERT INTO q365_exec_signals
          (symbol, side, price, confidence, strategy, stop_loss, target_1, engine_entry, volume)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING id`,
       [
         row.symbol, row.side, row.price,
         row.confidence ?? null, row.strategy ?? null,
@@ -91,12 +92,13 @@ export async function saveTrade(row: TradeRow): Promise<number | null> {
           requested_price, trigger_price, status, order_type, product,
           position_id, signal_id, dry_run, error)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         status          = VALUES(status),
-         error           = VALUES(error),
-         requested_price = VALUES(requested_price),
-         trigger_price   = VALUES(trigger_price),
-         updated_at      = CURRENT_TIMESTAMP`,
+       ON CONFLICT (order_id) DO UPDATE SET
+         status          = EXCLUDED.status,
+         error           = EXCLUDED.error,
+         requested_price = EXCLUDED.requested_price,
+         trigger_price   = EXCLUDED.trigger_price,
+         updated_at      = CURRENT_TIMESTAMP
+       RETURNING id`,
       [
         row.order_id, row.parent_order_id ?? null, row.symbol, row.side,
         row.role, row.quantity,
@@ -198,7 +200,8 @@ export async function insertPendingPosition(row: OpenPositionRow): Promise<numbe
       `INSERT INTO q365_exec_positions
          (symbol, side, quantity, requested_price, stop_loss, target_1,
           entry_signal_id, strategy, dry_run, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+       RETURNING id`,
       [
         row.symbol, row.side, row.quantity,
         row.requested_price ?? null, row.stop_loss ?? null,

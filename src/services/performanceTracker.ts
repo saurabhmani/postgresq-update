@@ -106,11 +106,11 @@ async function updateStrategyPerformance(
       VALUES (?, ?, ?, CURDATE(), CURDATE(), 1,
         IF(? = 'target_hit', 1, 0),
         IF(? = 'sl_hit', 1, 0))
-      ON DUPLICATE KEY UPDATE
-        signals_total = signals_total + 1,
-        signals_win   = signals_win + IF(VALUES(signals_win) > 0, 1, 0),
-        signals_loss  = signals_loss + IF(VALUES(signals_loss) > 0, 1, 0),
-        hit_rate      = ROUND(signals_win / NULLIF(signals_win + signals_loss, 0) * 100, 1),
+      ON CONFLICT (strategy_key, regime, confidence_band, period_start) DO UPDATE SET
+        signals_total = strategy_performance.signals_total + 1,
+        signals_win   = strategy_performance.signals_win + IF(EXCLUDED.signals_win > 0, 1, 0),
+        signals_loss  = strategy_performance.signals_loss + IF(EXCLUDED.signals_loss > 0, 1, 0),
+        hit_rate      = ROUND(strategy_performance.signals_win / NULLIF(strategy_performance.signals_win + strategy_performance.signals_loss, 0) * 100, 1),
         updated_at    = NOW()
     `, [strategyKey, regime ?? 'NEUTRAL', confidenceBand, outcome, outcome]);
   } catch {}
@@ -242,11 +242,11 @@ export async function getRejectionAnalysis(): Promise<Array<{
   try {
     const { rows } = await db.query(`
       SELECT
-        SUBSTRING_INDEX(details, ':', 1) AS reason_prefix,
-        COUNT(*)                          AS count
+        split_part(details, ':', 1) AS reason_prefix,
+        COUNT(*)                     AS count
       FROM signal_quality_events
       WHERE event_type = 'REJECTED'
-        AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+        AND created_at >= NOW() - INTERVAL '7 days'
       GROUP BY reason_prefix
       ORDER BY count DESC
       LIMIT 15

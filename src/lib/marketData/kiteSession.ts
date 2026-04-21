@@ -61,29 +61,29 @@ async function ensureKiteSchema(): Promise<void> {
     await db.query(`
       CREATE TABLE IF NOT EXISTS kite_tokens (
         api_key       VARCHAR(64)  NOT NULL,
-        user_id       INT          NOT NULL DEFAULT 0,
+        user_id       INTEGER      NOT NULL DEFAULT 0,
         access_token  VARCHAR(255) NOT NULL,
         kite_user_id  VARCHAR(64),
         kite_user_name VARCHAR(128),
-        created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        created_at    TIMESTAMP    NOT NULL DEFAULT NOW(),
+        updated_at    TIMESTAMP    NOT NULL DEFAULT NOW(),
         PRIMARY KEY (api_key, user_id)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      )
     `);
 
     // ── Idempotent migration for pre-existing installs ────────
     // Old schema: `api_key` PK, no `user_id`, `user_id`/`user_name`
     // columns held the *kite* user (renamed below to `kite_user_id`
     // / `kite_user_name` for clarity vs. the app session user).
-    const { rows: cols } = await db.query<{ COLUMN_NAME: string }>(
-      `SELECT COLUMN_NAME FROM information_schema.COLUMNS
-       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'kite_tokens'`,
+    const { rows: cols } = await db.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = 'kite_tokens'`,
     );
-    const have = new Set((cols as any[]).map((r) => r.COLUMN_NAME));
+    const have = new Set((cols as any[]).map((r) => r.column_name));
 
     if (!have.has('user_id')) {
       console.log('[kiteSession] migrating kite_tokens: adding user_id column');
-      await db.query(`ALTER TABLE kite_tokens ADD COLUMN user_id INT NOT NULL DEFAULT 0`);
+      await db.query(`ALTER TABLE kite_tokens ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0`);
       // Rebuild PK as (api_key, user_id). Wrapped in try to tolerate
       // older MySQL versions where this syntax differs slightly.
       try {
@@ -97,9 +97,10 @@ async function ensureKiteSchema(): Promise<void> {
       // Rename them so the new `user_id INT` can coexist.
       console.log('[kiteSession] migrating kite_tokens: renaming user_id → kite_user_id');
       try {
+        // TODO(pg-migration): MySQL CHANGE COLUMN renames a column and retypes in one stmt; Postgres needs separate ALTER TABLE ... RENAME COLUMN + ALTER TABLE ... ALTER COLUMN ... TYPE. Also the composite statement `DROP PRIMARY KEY, ADD PRIMARY KEY (...)` is MySQL-only; Postgres requires DROP CONSTRAINT <name> then ADD PRIMARY KEY, with the actual constraint name. Left as-is so existing MySQL installs can still run the legacy path; no-op on fresh Postgres (the column won't exist).
         await db.query(`ALTER TABLE kite_tokens CHANGE COLUMN user_id kite_user_id VARCHAR(64)`);
         await db.query(`ALTER TABLE kite_tokens CHANGE COLUMN user_name kite_user_name VARCHAR(128)`);
-        await db.query(`ALTER TABLE kite_tokens ADD COLUMN user_id INT NOT NULL DEFAULT 0`);
+        await db.query(`ALTER TABLE kite_tokens ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0`);
         await db.query(`ALTER TABLE kite_tokens DROP PRIMARY KEY, ADD PRIMARY KEY (api_key, user_id)`);
       } catch (e: any) {
         console.warn('[kiteSession] legacy column rename failed (continuing):', e?.message);
@@ -212,10 +213,10 @@ export async function exchangeRequestToken(
   await db.query(
     `INSERT INTO kite_tokens (api_key, user_id, access_token, kite_user_id, kite_user_name)
      VALUES (?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       access_token   = VALUES(access_token),
-       kite_user_id   = VALUES(kite_user_id),
-       kite_user_name = VALUES(kite_user_name),
+     ON CONFLICT (api_key, user_id) DO UPDATE SET
+       access_token   = EXCLUDED.access_token,
+       kite_user_id   = EXCLUDED.kite_user_id,
+       kite_user_name = EXCLUDED.kite_user_name,
        updated_at     = CURRENT_TIMESTAMP,
        created_at     = CURRENT_TIMESTAMP`,
     [apiKey, appUserId, encryptedToken, kiteUserId ?? null, kiteUserName ?? null],
@@ -228,10 +229,10 @@ export async function exchangeRequestToken(
     await db.query(
       `INSERT INTO kite_tokens (api_key, user_id, access_token, kite_user_id, kite_user_name)
        VALUES (?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         access_token   = VALUES(access_token),
-         kite_user_id   = VALUES(kite_user_id),
-         kite_user_name = VALUES(kite_user_name),
+       ON CONFLICT (api_key, user_id) DO UPDATE SET
+         access_token   = EXCLUDED.access_token,
+         kite_user_id   = EXCLUDED.kite_user_id,
+         kite_user_name = EXCLUDED.kite_user_name,
          updated_at     = CURRENT_TIMESTAMP,
          created_at     = CURRENT_TIMESTAMP`,
       [apiKey, SHARED_USER_ID, encryptedToken, kiteUserId ?? null, kiteUserName ?? null],

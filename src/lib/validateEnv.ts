@@ -12,14 +12,10 @@ interface EnvRule {
 }
 
 const ENV_RULES: EnvRule[] = [
-  // MYSQL_* vars are the canonical connection config. DATABASE_URL is
-  // still accepted as a fallback inside getMysqlConnectionConfig(),
-  // but the operator is expected to use the discrete vars going
-  // forward — simpler to read, no URL-encoding traps on the password.
-  { key: 'MYSQL_HOST',       required: true,  description: 'MySQL hostname' },
-  { key: 'MYSQL_DATABASE',   required: true,  description: 'MySQL database name' },
-  { key: 'MYSQL_USER',       required: true,  description: 'MySQL username' },
-  { key: 'MYSQL_PASSWORD',   required: true,  description: 'MySQL password' },
+  // Either discrete PG* vars or POSTGRES_URL is accepted (resolved
+  // inside getPostgresConfig). The validator checks for presence of
+  // EITHER PGHOST or POSTGRES_URL — not both, not each sub-key — so
+  // operators using a connection string don't get false-missing errors.
   { key: 'SESSION_SECRET',   required: true,  description: 'Secret for session signing (min 32 chars)' },
   { key: 'NEXT_PUBLIC_APP_URL', required: false, description: 'Public app URL (for CORS, redirects)' },
 ];
@@ -33,6 +29,12 @@ export function validateEnv(): { valid: boolean; errors: string[]; warnings: str
     if (rule.required && (!value || value.trim() === '')) {
       errors.push(`Missing required env var: ${rule.key} — ${rule.description}`);
     }
+  }
+
+  const hasPgUrl = !!(process.env.POSTGRES_URL?.trim() || process.env.DATABASE_URL_PG?.trim());
+  const hasPgDiscrete = !!(process.env.PGHOST?.trim() && process.env.PGUSER?.trim() && process.env.PGDATABASE?.trim());
+  if (!hasPgUrl && !hasPgDiscrete) {
+    errors.push('Postgres connection not configured — set POSTGRES_URL or PGHOST+PGUSER+PGDATABASE');
   }
 
   // Validation rules

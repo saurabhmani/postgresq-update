@@ -25,7 +25,7 @@ export async function saveBacktestRun(
   await db.query(
     `INSERT INTO backtest_runs (run_id, name, config_json, status, started_at, completed_at, duration_ms, error, summary_json, strategy_breakdown_json, regime_breakdown_json, signal_count, trade_count)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE status=VALUES(status), completed_at=VALUES(completed_at), error=VALUES(error), summary_json=VALUES(summary_json), strategy_breakdown_json=VALUES(strategy_breakdown_json), regime_breakdown_json=VALUES(regime_breakdown_json)`,
+     ON CONFLICT (run_id) DO UPDATE SET status=EXCLUDED.status, completed_at=EXCLUDED.completed_at, error=EXCLUDED.error, summary_json=EXCLUDED.summary_json, strategy_breakdown_json=EXCLUDED.strategy_breakdown_json, regime_breakdown_json=EXCLUDED.regime_breakdown_json`,
     [
       run.runId, run.config.name, JSON.stringify(run.config),
       run.status, toMysqlDatetime(run.startedAt), toMysqlDatetime(run.completedAt), run.durationMs, run.error,
@@ -76,7 +76,7 @@ export async function saveBacktestRun(
       db.query(
         `INSERT INTO backtest_equity_curve (run_id, date, equity, cash, open_position_value, drawdown_pct, open_positions, day_pnl)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE equity=VALUES(equity), cash=VALUES(cash), open_position_value=VALUES(open_position_value), drawdown_pct=VALUES(drawdown_pct), open_positions=VALUES(open_positions), day_pnl=VALUES(day_pnl)`,
+         ON CONFLICT (run_id, date) DO UPDATE SET equity=EXCLUDED.equity, cash=EXCLUDED.cash, open_position_value=EXCLUDED.open_position_value, drawdown_pct=EXCLUDED.drawdown_pct, open_positions=EXCLUDED.open_positions, day_pnl=EXCLUDED.day_pnl`,
         [run.runId, point.date, point.equity, point.cash, point.openPositionValue, point.drawdownPct, point.openPositions, point.dayPnl],
       ),
     ));

@@ -29,9 +29,7 @@ async function getOrCreatePortfolio(userId: number): Promise<number> {
     console.log(`[PORTFOLIO] resolved existing portfolioId=${id} for userId=${userId}`);
     return id;
   }
-  const r = await db.query(`INSERT INTO portfolios (user_id) VALUES (?)`, [userId]);
-  // INSERT returns { rows: [], insertId, affectedRows } — the freshly
-  // created portfolio id is on the envelope, not inside rows.
+  const r = await db.query(`INSERT INTO portfolios (user_id) VALUES (?) RETURNING id`, [userId]);
   const id = r.insertId ?? 0;
   console.log(`[PORTFOLIO] INSERT portfolios userId=${userId} insertId=${id}`);
   if (!id) console.error('[PORTFOLIO] ❌ insertId is 0/undefined — INSERT did not return an id');
@@ -227,7 +225,8 @@ export async function POST(req: NextRequest) {
     const r = await db.query(
       `INSERT INTO portfolio_positions
          (portfolio_id, instrument_id, instrument_key, tradingsymbol, exchange, quantity, buy_price)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       RETURNING id`,
       [portfolioId, resolvedInstrumentId, instrument_key||null, tradingsymbol.toUpperCase(), exchange||'NSE', parseInt(quantity), parseFloat(buy_price)]
     );
     console.log(

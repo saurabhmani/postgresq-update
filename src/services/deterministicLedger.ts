@@ -416,11 +416,11 @@ export async function syncSnapshotFromLedger(
       `INSERT INTO portfolio_positions
          (portfolio_id, tradingsymbol, quantity, buy_price, avg_cost, instrument_id)
        VALUES (?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         quantity = VALUES(quantity),
-         buy_price = VALUES(buy_price),
-         avg_cost = VALUES(avg_cost),
-         instrument_id = COALESCE(VALUES(instrument_id), instrument_id),
+       ON CONFLICT (portfolio_id, tradingsymbol) DO UPDATE SET
+         quantity = EXCLUDED.quantity,
+         buy_price = EXCLUDED.buy_price,
+         avg_cost = EXCLUDED.avg_cost,
+         instrument_id = COALESCE(EXCLUDED.instrument_id, portfolio_positions.instrument_id),
          updated_at = NOW()`,
       [portfolioId, pos.ticker, pos.quantity, pos.avgCost, pos.avgCost, pos.instrumentId],
     );

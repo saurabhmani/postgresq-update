@@ -62,9 +62,9 @@ export async function saveExplanation(
   await db.query(
     `INSERT INTO q365_signal_explanations (signal_id, explanation_json, context_json, created_at)
      VALUES (?, ?, ?, NOW())
-     ON DUPLICATE KEY UPDATE
-       explanation_json = VALUES(explanation_json),
-       context_json     = VALUES(context_json),
+     ON CONFLICT (signal_id) DO UPDATE SET
+       explanation_json = EXCLUDED.explanation_json,
+       context_json     = EXCLUDED.context_json,
        created_at       = NOW()`,
     [signalId, safe(explanation), safe(contextSnapshot)],
   );
@@ -390,167 +390,167 @@ export async function ensurePhase4Tables(): Promise<void> {
 export async function migratePhase4Tables(): Promise<void> {
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_signal_outcomes (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      signal_id INT NOT NULL,
-      entry_triggered TINYINT(1) DEFAULT 0,
-      bars_to_entry INT,
-      target1_hit TINYINT(1) DEFAULT 0,
-      target2_hit TINYINT(1) DEFAULT 0,
-      target3_hit TINYINT(1) DEFAULT 0,
-      stop_hit TINYINT(1) DEFAULT 0,
+      id SERIAL PRIMARY KEY,
+      signal_id INTEGER NOT NULL,
+      entry_triggered BOOLEAN DEFAULT FALSE,
+      bars_to_entry INTEGER,
+      target1_hit BOOLEAN DEFAULT FALSE,
+      target2_hit BOOLEAN DEFAULT FALSE,
+      target3_hit BOOLEAN DEFAULT FALSE,
+      stop_hit BOOLEAN DEFAULT FALSE,
       max_fav_excursion_pct DECIMAL(8,4) DEFAULT 0,
       max_adv_excursion_pct DECIMAL(8,4) DEFAULT 0,
       pnl_r DECIMAL(8,4) DEFAULT 0,
       return_bar5_pct DECIMAL(8,4),
       return_bar10_pct DECIMAL(8,4),
       outcome_label VARCHAR(30) NOT NULL,
-      evaluated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_signal_id (signal_id),
-      INDEX idx_outcome (outcome_label),
-      INDEX idx_evaluated (evaluated_at)
+      evaluated_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_signal_outcomes_signal_id ON q365_signal_outcomes(signal_id)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_signal_outcomes_outcome ON q365_signal_outcomes(outcome_label)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_signal_outcomes_evaluated ON q365_signal_outcomes(evaluated_at)`);
 
   // Additive migration: add pnl_r column if missing on existing tables
   try {
-    const { rows: outcCols } = await db.query<{ COLUMN_NAME: string }>(
-      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'q365_signal_outcomes'
-          AND COLUMN_NAME = 'pnl_r'`,
+    const { rows: outcCols } = await db.query<{ column_name: string }>(
+      `SELECT column_name FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'q365_signal_outcomes'
+          AND column_name = 'pnl_r'`,
     );
     if (outcCols.length === 0) {
-      await db.query(`ALTER TABLE q365_signal_outcomes ADD COLUMN pnl_r DECIMAL(8,4) DEFAULT 0 AFTER max_adv_excursion_pct`);
+      await db.query(`ALTER TABLE q365_signal_outcomes ADD COLUMN pnl_r DECIMAL(8,4) DEFAULT 0`);
       console.log('[migratePhase4Tables] q365_signal_outcomes: added column pnl_r');
     }
   } catch { /* race condition or already exists — fine */ }
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_signal_explanations (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      signal_id INT NOT NULL,
-      explanation_json JSON,
-      context_json JSON,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE KEY uniq_explanation_signal (signal_id)
+      id SERIAL PRIMARY KEY,
+      signal_id INTEGER NOT NULL,
+      explanation_json JSONB,
+      context_json JSONB,
+      created_at TIMESTAMP DEFAULT NOW(),
+      UNIQUE (signal_id)
     )
   `);
   // Upgrade pre-existing tables that were created with only a non-unique
   // INDEX on signal_id. Adding a UNIQUE constraint gives us idempotent
   // upserts and enforces the "one explanation per signal" invariant.
   try {
-    await db.query(`ALTER TABLE q365_signal_explanations DROP INDEX idx_signal_id`);
+    await db.query(`DROP INDEX IF EXISTS idx_signal_id`);
   } catch { /* index already absent — fine */ }
   try {
     await db.query(
       `ALTER TABLE q365_signal_explanations
-         ADD UNIQUE KEY uniq_explanation_signal (signal_id)`,
+         ADD CONSTRAINT uniq_explanation_signal UNIQUE (signal_id)`,
     );
   } catch { /* unique already present — fine */ }
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_decision_memory (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      signal_id INT NOT NULL,
+      id SERIAL PRIMARY KEY,
+      signal_id INTEGER NOT NULL,
       stage VARCHAR(50) NOT NULL,
       message TEXT,
-      payload_json JSON,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_signal_id (signal_id),
-      INDEX idx_stage (stage)
+      payload_json JSONB,
+      created_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_decision_memory_signal_id ON q365_decision_memory(signal_id)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_decision_memory_stage ON q365_decision_memory(stage)`);
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_portfolio_commentary (
-      id INT AUTO_INCREMENT PRIMARY KEY,
+      id SERIAL PRIMARY KEY,
       market_tone TEXT,
       cluster_risk TEXT,
       capital_deployment TEXT,
       watchlist_note TEXT,
       opportunities_note TEXT,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_created (created_at)
+      created_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_portfolio_commentary_created ON q365_portfolio_commentary(created_at)`);
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_signal_freshness (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      signal_id INT NOT NULL,
-      age_bars INT NOT NULL DEFAULT 0,
+      id SERIAL PRIMARY KEY,
+      signal_id INTEGER NOT NULL,
+      age_bars INTEGER NOT NULL DEFAULT 0,
       freshness_score DECIMAL(6,2) DEFAULT 0,
       decay_state VARCHAR(30),
       urgency_tag VARCHAR(30),
       validity_window VARCHAR(60),
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_fresh_signal (signal_id),
-      INDEX idx_fresh_state (decay_state)
+      created_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_signal_freshness_signal ON q365_signal_freshness(signal_id)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_signal_freshness_state ON q365_signal_freshness(decay_state)`);
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_signal_context_snapshots (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      signal_id INT NOT NULL,
-      macro_context_json JSON,
-      news_context_json JSON,
-      event_risk_json JSON,
-      modifier_breakdown_json JSON,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_ctx_signal (signal_id)
+      id SERIAL PRIMARY KEY,
+      signal_id INTEGER NOT NULL,
+      macro_context_json JSONB,
+      news_context_json JSONB,
+      event_risk_json JSONB,
+      modifier_breakdown_json JSONB,
+      created_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_signal_context_snapshots_signal ON q365_signal_context_snapshots(signal_id)`);
 
   // Strategy performance rollups — one row per (strategy × regime ×
   // volatility_state × sector) per evaluation run. Append-only so we can
   // track drift across runs; readers should ORDER BY computed_at DESC.
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_strategy_performance_snapshots (
-      id INT AUTO_INCREMENT PRIMARY KEY,
+      id SERIAL PRIMARY KEY,
       strategy_name VARCHAR(50) NOT NULL,
       regime VARCHAR(30) NOT NULL,
       volatility_state VARCHAR(30),
       sector VARCHAR(50),
-      sample_size INT NOT NULL DEFAULT 0,
+      sample_size INTEGER NOT NULL DEFAULT 0,
       win_rate DECIMAL(5,4) DEFAULT 0,
       target1_hit_rate DECIMAL(5,4) DEFAULT 0,
       avg_pnl_r DECIMAL(8,4) DEFAULT 0,
       avg_mfe DECIMAL(8,4) DEFAULT 0,
       avg_mae DECIMAL(8,4) DEFAULT 0,
       environment_fit VARCHAR(30),
-      computed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_sps_strategy (strategy_name),
-      INDEX idx_sps_regime (regime),
-      INDEX idx_sps_computed (computed_at)
+      computed_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_strategy_perf_snapshots_strategy ON q365_strategy_performance_snapshots(strategy_name)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_strategy_perf_snapshots_regime ON q365_strategy_performance_snapshots(regime)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_strategy_perf_snapshots_computed ON q365_strategy_performance_snapshots(computed_at)`);
 
   // Additive migration: add avg_pnl_r if missing
   try {
-    const { rows: spsCols } = await db.query<{ COLUMN_NAME: string }>(
-      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'q365_strategy_performance_snapshots'
-          AND COLUMN_NAME = 'avg_pnl_r'`,
+    const { rows: spsCols } = await db.query<{ column_name: string }>(
+      `SELECT column_name FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'q365_strategy_performance_snapshots'
+          AND column_name = 'avg_pnl_r'`,
     );
     if (spsCols.length === 0) {
-      await db.query(`ALTER TABLE q365_strategy_performance_snapshots ADD COLUMN avg_pnl_r DECIMAL(8,4) DEFAULT 0 AFTER target1_hit_rate`);
+      await db.query(`ALTER TABLE q365_strategy_performance_snapshots ADD COLUMN avg_pnl_r DECIMAL(8,4) DEFAULT 0`);
       console.log('[migratePhase4Tables] q365_strategy_performance_snapshots: added column avg_pnl_r');
     }
   } catch { /* race or exists */ }
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_confidence_calibration (
-      id INT AUTO_INCREMENT PRIMARY KEY,
+      id SERIAL PRIMARY KEY,
       bucket VARCHAR(10) NOT NULL,
       strategy_name VARCHAR(50),
       regime VARCHAR(30),
-      sample_size INT DEFAULT 0,
+      sample_size INTEGER DEFAULT 0,
       target1_hit_rate DECIMAL(5,4) DEFAULT 0,
       avg_mfe DECIMAL(8,4) DEFAULT 0,
       calibration_state VARCHAR(30),
-      computed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_bucket (bucket),
-      INDEX idx_strategy (strategy_name)
+      computed_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_confidence_calibration_bucket ON q365_confidence_calibration(bucket)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_confidence_calibration_strategy ON q365_confidence_calibration(strategy_name)`);
 }

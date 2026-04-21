@@ -45,11 +45,11 @@ export async function saveSignalNewsLinkage(
             signal_generated_at, news_event_published_at,
             scoring_version, linked_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-           impact_contribution = VALUES(impact_contribution),
-           modifier_applied = VALUES(modifier_applied),
-           linkage_type = VALUES(linkage_type),
-           linkage_confidence = VALUES(linkage_confidence)`,
+         ON CONFLICT (signal_id, news_event_id) DO UPDATE SET
+           impact_contribution = EXCLUDED.impact_contribution,
+           modifier_applied = EXCLUDED.modifier_applied,
+           linkage_type = EXCLUDED.linkage_type,
+           linkage_confidence = EXCLUDED.linkage_confidence`,
         [
           l.signalId,
           l.newsEventId,

@@ -52,7 +52,8 @@ export async function POST(req: NextRequest) {
         (user_id, tradingsymbol, exchange, direction, entry_price, exit_price, quantity,
          entry_date, exit_date, strategy, timeframe, notes, outcome, pnl, pnl_pct,
          emotion_entry, emotion_exit, tags)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      RETURNING id`,
       [user.id, tradingsymbol.toUpperCase(), exchange || 'NSE', direction,
        parseFloat(entry_price), exit_price ? parseFloat(exit_price) : null,
        parseInt(quantity), entry_date, exit_date || null, strategy || null,

@@ -28,20 +28,26 @@ export const VOLUME_CLIMAX_THRESHOLD = 3.0;
 export const DIVERGENCE_LOOKBACK = 10;
 
 // ── Breakout ─────────────────────────────────────────────────
-export const BREAKOUT_BUFFER = 1.002;
-export const MAX_BREAKOUT_EXTENSION_PCT = 5.0;
-export const MAX_GAP_PCT = 4.0;
-export const MAX_ATR_PCT = 6.0;
+// Loosened so more symbols near their highs count as "breakout-ready".
+export const BREAKOUT_BUFFER = 1.001;
+export const MAX_BREAKOUT_EXTENSION_PCT = 8.0;
+export const MAX_GAP_PCT = 6.0;
+export const MAX_ATR_PCT = 9.0;
 
 // ── Strategy Thresholds ──────────────────────────────────────
-export const MIN_VOLUME_EXPANSION = 1.5;
-export const RSI_LOWER_BOUND = 55;
-export const RSI_UPPER_BOUND = 72;
-export const MAX_DISTANCE_FROM_EMA20_PCT = 8.0;
+// Relaxed from 1.5 → 1.2 so mild volume expansions still qualify.
+export const MIN_VOLUME_EXPANSION = 1.2;
+// Widened RSI band from [55,72] → [45,80] so more momentum setups pass.
+export const RSI_LOWER_BOUND = 45;
+export const RSI_UPPER_BOUND = 80;
+// Wider tolerance on price-from-EMA so more mean-reversion plays qualify.
+export const MAX_DISTANCE_FROM_EMA20_PCT = 12.0;
 
 // ── Liquidity Filters ────────────────────────────────────────
-export const MIN_AVG_VOLUME = 100_000;
-export const MIN_PRICE = 50;
+// Lowered from 100k → 25k avg volume and 50 → 10 min price so low-cap
+// liquid names in the universe can also generate signals.
+export const MIN_AVG_VOLUME = 25_000;
+export const MIN_PRICE = 10;
 
 // ── Confidence Scoring Weights ───────────────────────────────
 export const CONFIDENCE_WEIGHTS = {

@@ -39,15 +39,15 @@ export async function saveStrategyBreakdowns(
       (signal_id, strategy_name, matched, confidence_score, risk_score,
        regime_fit, rs_alignment, sector_fit, structural_quality, rejection_reason)
      VALUES ${placeholders}
-     ON DUPLICATE KEY UPDATE
-       matched            = VALUES(matched),
-       confidence_score   = VALUES(confidence_score),
-       risk_score         = VALUES(risk_score),
-       regime_fit         = VALUES(regime_fit),
-       rs_alignment       = VALUES(rs_alignment),
-       sector_fit         = VALUES(sector_fit),
-       structural_quality = VALUES(structural_quality),
-       rejection_reason   = VALUES(rejection_reason)`,
+     ON CONFLICT (signal_id, strategy_name) DO UPDATE SET
+       matched            = EXCLUDED.matched,
+       confidence_score   = EXCLUDED.confidence_score,
+       risk_score         = EXCLUDED.risk_score,
+       regime_fit         = EXCLUDED.regime_fit,
+       rs_alignment       = EXCLUDED.rs_alignment,
+       sector_fit         = EXCLUDED.sector_fit,
+       structural_quality = EXCLUDED.structural_quality,
+       rejection_reason   = EXCLUDED.rejection_reason`,
     values.flat(),
   );
 }
@@ -100,10 +100,10 @@ export async function saveConflictResolution(
 export async function migratePhase2Tables(): Promise<void> {
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_strategy_breakdowns (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      signal_id INT NOT NULL,
+      id SERIAL PRIMARY KEY,
+      signal_id INTEGER NOT NULL,
       strategy_name VARCHAR(50) NOT NULL,
-      matched TINYINT(1) DEFAULT 0,
+      matched BOOLEAN DEFAULT FALSE,
       confidence_score DECIMAL(5,2) DEFAULT 0,
       risk_score DECIMAL(5,2) DEFAULT 0,
       regime_fit DECIMAL(5,2) DEFAULT 0,
@@ -111,48 +111,48 @@ export async function migratePhase2Tables(): Promise<void> {
       sector_fit DECIMAL(5,2) DEFAULT 0,
       structural_quality DECIMAL(5,2) DEFAULT 0,
       rejection_reason VARCHAR(255),
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE KEY uniq_breakdown (signal_id, strategy_name),
-      INDEX idx_strategy (strategy_name)
+      created_at TIMESTAMP DEFAULT NOW(),
+      UNIQUE (signal_id, strategy_name)
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_strategy_breakdowns_strategy ON q365_strategy_breakdowns(strategy_name)`);
   // Idempotent upgrade for pre-existing tables that were created with
   // only a non-unique INDEX on signal_id. Adding the composite UNIQUE
   // enforces "one row per (signal, strategy)" and enables the upsert
   // path in saveStrategyBreakdowns.
   try {
-    await db.query(`ALTER TABLE q365_strategy_breakdowns DROP INDEX idx_signal_id`);
+    await db.query(`DROP INDEX IF EXISTS idx_signal_id`);
   } catch { /* index absent — fine */ }
   try {
     await db.query(
       `ALTER TABLE q365_strategy_breakdowns
-         ADD UNIQUE KEY uniq_breakdown (signal_id, strategy_name)`,
+         ADD CONSTRAINT uniq_breakdown UNIQUE (signal_id, strategy_name)`,
     );
   } catch { /* unique already present — fine */ }
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_signal_conflicts (
-      id INT AUTO_INCREMENT PRIMARY KEY,
+      id SERIAL PRIMARY KEY,
       symbol VARCHAR(30) NOT NULL,
-      winning_signal_id INT,
+      winning_signal_id INTEGER,
       winning_strategy VARCHAR(50) NOT NULL,
       winning_score DECIMAL(5,2) DEFAULT 0,
-      losing_strategies_json JSON,
-      had_direction_conflict TINYINT(1) DEFAULT 0,
+      losing_strategies_json JSONB,
+      had_direction_conflict BOOLEAN DEFAULT FALSE,
       decision_reason VARCHAR(255),
-      resolved_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_symbol (symbol),
-      INDEX idx_resolved (resolved_at)
+      resolved_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_signal_conflicts_symbol ON q365_signal_conflicts(symbol)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_signal_conflicts_resolved ON q365_signal_conflicts(resolved_at)`);
 
   // Idempotent ALTER for pre-existing tables that were created before
   // the decision_reason column was added. Safe on every boot.
-  const { rows } = await db.query<{ COLUMN_NAME: string }>(
-    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
-      WHERE TABLE_SCHEMA = DATABASE()
-        AND TABLE_NAME = 'q365_signal_conflicts'
-        AND COLUMN_NAME = 'decision_reason'`,
+  const { rows } = await db.query<{ column_name: string }>(
+    `SELECT column_name FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE table_schema = CURRENT_SCHEMA()
+        AND table_name = 'q365_signal_conflicts'
+        AND column_name = 'decision_reason'`,
   );
   if (rows.length === 0) {
     await db.query(
@@ -185,7 +185,7 @@ export async function migratePhase2Tables(): Promise<void> {
          rejection_reason,
          created_at
        FROM q365_strategy_breakdowns
-       WHERE matched = 0 OR rejection_reason IS NOT NULL`,
+       WHERE matched = FALSE OR rejection_reason IS NOT NULL`,
   ).catch((err) => {
     console.warn('[signal-engine] q365_strategy_conflicts view creation failed:', err?.message);
   });

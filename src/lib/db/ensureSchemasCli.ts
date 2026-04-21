@@ -27,10 +27,9 @@
 import fs from 'fs';
 import path from 'path';
 
-// ── Load .env.local without dotenv — same pattern the other CLI
-//    entry points (migrate.ts, scheduler.ts, manipulationScannerCli)
-//    use so a cold PM2 / tsx process has the MYSQL_* vars set before
-//    any @/ import runs.
+// ── Load .env.local without dotenv — same pattern other CLI entry
+//    points (scheduler.ts, manipulationScannerCli) use so a cold
+//    PM2 / tsx process has the PG* vars set before any @/ import runs.
 try {
   const envFile = fs.readFileSync(
     path.resolve(process.cwd(), '.env.local'),
@@ -51,9 +50,9 @@ try {
 async function main(): Promise<void> {
   const t0 = Date.now();
   console.log('── Quantorus365 schema ensure ──');
-  console.log(`Host:     ${process.env.MYSQL_HOST ?? '(not set)'}`);
-  console.log(`Database: ${process.env.MYSQL_DATABASE ?? '(not set)'}`);
-  console.log(`User:     ${process.env.MYSQL_USER ?? '(not set)'}`);
+  console.log(`Host:     ${process.env.PGHOST ?? '(not set)'}`);
+  console.log(`Database: ${process.env.PGDATABASE ?? '(not set)'}`);
+  console.log(`User:     ${process.env.PGUSER ?? '(not set)'}`);
   console.log('');
 
   const { ensureSchemasSafely } = await import('./ensureSchemasSafely');
@@ -75,12 +74,11 @@ async function main(): Promise<void> {
     process.exit(0);
   } else {
     console.error(
-      '\n✗ One or both schema layers failed — likely the MySQL user ' +
-      "doesn't have CREATE / ALTER privileges on the database.",
+      '\n✗ One or both schema layers failed — likely the Postgres role ' +
+      "doesn't have CREATE privileges on the database.",
     );
     console.error(
-      '  Fix with: GRANT ALL PRIVILEGES ON <db>.* TO ' +
-      "'<user>'@'localhost'; FLUSH PRIVILEGES;",
+      '  Fix with: GRANT ALL PRIVILEGES ON DATABASE <db> TO <user>;',
     );
     process.exit(1);
   }

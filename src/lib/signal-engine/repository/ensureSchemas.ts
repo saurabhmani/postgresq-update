@@ -19,7 +19,7 @@ export async function ensureSignalEngineSchemas(): Promise<void> {
   // Phase 3 tables
   const phase3Ddl = [
     `CREATE TABLE IF NOT EXISTS q365_signal_trade_plans (
-      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      id BIGSERIAL PRIMARY KEY,
       signal_id BIGINT NOT NULL,
       entry_type VARCHAR(40) NOT NULL,
       entry_zone_low DECIMAL(12,2) NOT NULL,
@@ -32,79 +32,79 @@ export async function ensureSignalEngineSchemas(): Promise<void> {
       rr_target1 DECIMAL(6,2) NOT NULL,
       rr_target2 DECIMAL(6,2) NOT NULL,
       rr_target3 DECIMAL(6,2) NOT NULL,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_tp_signal (signal_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      created_at TIMESTAMP DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_q365_signal_trade_plans_signal ON q365_signal_trade_plans(signal_id)`,
 
     `CREATE TABLE IF NOT EXISTS q365_signal_position_sizing (
-      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      id BIGSERIAL PRIMARY KEY,
       signal_id BIGINT NOT NULL,
       capital_model VARCHAR(30) NOT NULL,
       portfolio_capital DECIMAL(14,2) NOT NULL,
       risk_budget_pct DECIMAL(6,4) NOT NULL,
       risk_budget_amount DECIMAL(12,2) NOT NULL,
       initial_risk_per_unit DECIMAL(12,4) NOT NULL,
-      position_size_units INT NOT NULL,
+      position_size_units INTEGER NOT NULL,
       gross_position_value DECIMAL(14,2) NOT NULL,
       validation_status VARCHAR(20) NOT NULL,
-      warnings_json JSON,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_ps_signal (signal_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      warnings_json JSONB,
+      created_at TIMESTAMP DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_q365_signal_position_sizing_signal ON q365_signal_position_sizing(signal_id)`,
 
     `CREATE TABLE IF NOT EXISTS q365_signal_portfolio_fit (
-      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      id BIGSERIAL PRIMARY KEY,
       signal_id BIGINT NOT NULL,
-      fit_score INT NOT NULL,
+      fit_score INTEGER NOT NULL,
       sector_exposure_impact VARCHAR(20) NOT NULL,
       direction_impact VARCHAR(20) NOT NULL,
       capital_availability VARCHAR(20) NOT NULL,
       correlation_cluster VARCHAR(50),
       correlation_penalty DECIMAL(5,2) DEFAULT 0,
       portfolio_decision VARCHAR(30) NOT NULL,
-      penalties_json JSON,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_pf_signal (signal_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      penalties_json JSONB,
+      created_at TIMESTAMP DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_q365_signal_portfolio_fit_signal ON q365_signal_portfolio_fit(signal_id)`,
 
     `CREATE TABLE IF NOT EXISTS q365_signal_execution_readiness (
-      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      id BIGSERIAL PRIMARY KEY,
       signal_id BIGINT NOT NULL,
       status VARCHAR(40) NOT NULL,
       action_tag VARCHAR(30) NOT NULL,
-      priority_rank INT,
+      priority_rank INTEGER,
       approval_decision VARCHAR(20) NOT NULL,
-      reasons_json JSON,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_er_signal (signal_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      reasons_json JSONB,
+      created_at TIMESTAMP DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_q365_signal_execution_readiness_signal ON q365_signal_execution_readiness(signal_id)`,
 
     `CREATE TABLE IF NOT EXISTS q365_signal_lifecycle (
-      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      id BIGSERIAL PRIMARY KEY,
       signal_id BIGINT NOT NULL,
       state VARCHAR(20) NOT NULL,
       reason VARCHAR(255) NOT NULL,
-      changed_at DATETIME NOT NULL,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_lc_signal (signal_id),
-      INDEX idx_lc_state (state)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      changed_at TIMESTAMP NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_q365_signal_lifecycle_signal ON q365_signal_lifecycle(signal_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_q365_signal_lifecycle_state ON q365_signal_lifecycle(state)`,
 
     // Risk breakdown persistence — one row per (signal, Phase3 run).
     // Durable record of standalone/portfolio/total split and the
     // human-readable factors that drove the band, so the number on
     // q365_signals.risk_score can be reconstructed and audited.
     `CREATE TABLE IF NOT EXISTS q365_signal_risk_snapshots (
-      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      id BIGSERIAL PRIMARY KEY,
       signal_id BIGINT NOT NULL,
-      standalone_risk_score INT NOT NULL,
-      portfolio_risk_score INT NOT NULL,
-      total_risk_score INT NOT NULL,
+      standalone_risk_score INTEGER NOT NULL,
+      portfolio_risk_score INTEGER NOT NULL,
+      total_risk_score INTEGER NOT NULL,
       risk_band VARCHAR(30) NOT NULL,
-      risk_factors_json JSON,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_rs_signal (signal_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      risk_factors_json JSONB,
+      created_at TIMESTAMP DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_q365_signal_risk_snapshots_signal ON q365_signal_risk_snapshots(signal_id)`,
   ];
 
   for (const ddl of phase3Ddl) {
@@ -124,8 +124,7 @@ export async function ensureSignalEngineSchemas(): Promise<void> {
   // All columns are nullable so the ALTER is safe on tables with
   // existing data — old rows keep NULL, new rows get the values
   // saveSignals writes. Per-column existence check via
-  // INFORMATION_SCHEMA so we work on every MySQL version, not just
-  // those that support `ADD COLUMN IF NOT EXISTS`.
+  // INFORMATION_SCHEMA so we work on every Postgres version.
   const signalsExtras: Array<{ name: string; ddl: string }> = [
     { name: 'sector',            ddl: `ADD COLUMN sector VARCHAR(50) NULL` },
     { name: 'volatility_state',  ddl: `ADD COLUMN volatility_state VARCHAR(30) NULL` },
@@ -142,11 +141,11 @@ export async function ensureSignalEngineSchemas(): Promise<void> {
     { name: 'regime_alignment',    ddl: `ADD COLUMN regime_alignment VARCHAR(30) NULL` },
   ];
 
-  const { rows: existingCols } = await db.query<{ COLUMN_NAME: string }>(
-    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
-      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'q365_signals'`,
+  const { rows: existingCols } = await db.query<{ column_name: string }>(
+    `SELECT column_name FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'q365_signals'`,
   );
-  const present = new Set(existingCols.map((r) => r.COLUMN_NAME));
+  const present = new Set(existingCols.map((r) => r.column_name));
 
   for (const col of signalsExtras) {
     if (present.has(col.name)) continue;
@@ -155,9 +154,9 @@ export async function ensureSignalEngineSchemas(): Promise<void> {
       console.log(`[ensureSchemas] q365_signals: added column ${col.name}`);
     } catch (err) {
       // Race: another process added the column between the SELECT
-      // and the ALTER. Treat "Duplicate column" as success.
+      // and the ALTER. Treat "already exists" as success.
       const msg = (err as Error).message || '';
-      if (msg.includes('Duplicate column')) continue;
+      if (msg.includes('already exists') || msg.includes('Duplicate column')) continue;
       throw err;
     }
   }
@@ -173,31 +172,29 @@ export async function ensureSignalEngineSchemas(): Promise<void> {
   // Rather than touch every query site, we expose a VIEW that projects
   // the legacy `market_data_daily(symbol, ts, open, high, low, close,
   // volume)` shape over the real candle store. `CREATE OR REPLACE VIEW`
-  // is idempotent, the view is read-only, and MySQL plans it cheaply
+  // is idempotent, the view is read-only, and Postgres plans it cheaply
   // because the underlying indexes on `(instrument_key, ts)` still apply.
   //
-  // Symbol extraction: `SUBSTRING_INDEX(instrument_key, '|', -1)` strips
-  // the `NSE_EQ|` prefix and works for both `NSE_EQ|SYM` and
-  // `NSE_INDEX|SYM` layouts. Querying `WHERE symbol = ?` still hits the
-  // composite index via the function predicate because MySQL pushes
-  // the derived filter down to the base table.
+  // Symbol extraction: match everything after the last `|`, matching
+  // MySQL's SUBSTRING_INDEX(..., -1) semantics. Works for both
+  // `NSE_EQ|SYM` and `NSE_INDEX|SYM` layouts.
   // If `market_data_daily` already exists as a BASE TABLE (legacy
-  // installs created it before we switched to a VIEW), MySQL will
-  // refuse `CREATE OR REPLACE VIEW` with "is not VIEW". Detect and
-  // rename the old table out of the way so the VIEW can take its
-  // place. We rename (not drop) to preserve any historical rows —
-  // they'll sit in `market_data_daily_legacy` and can be inspected
-  // or dropped manually once confirmed superseded by `candles`.
+  // installs created it before we switched to a VIEW), Postgres will
+  // refuse `CREATE OR REPLACE VIEW`. Detect and rename the old table
+  // out of the way so the VIEW can take its place. We rename (not drop)
+  // to preserve any historical rows — they'll sit in
+  // `market_data_daily_legacy` and can be inspected or dropped manually
+  // once confirmed superseded by `candles`.
   try {
-    const { rows: tblRows } = await db.query<{ TABLE_TYPE: string }>(
-      `SELECT TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'market_data_daily'`,
+    const { rows: tblRows } = await db.query<{ table_type: string }>(
+      `SELECT table_type FROM INFORMATION_SCHEMA.TABLES
+        WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'market_data_daily'`,
     );
-    const kind = tblRows[0]?.TABLE_TYPE;
+    const kind = tblRows[0]?.table_type;
     if (kind === 'BASE TABLE') {
       // Drop any prior legacy rename target, then move the old table.
       await db.query(`DROP TABLE IF EXISTS market_data_daily_legacy`).catch(() => {});
-      await db.query(`RENAME TABLE market_data_daily TO market_data_daily_legacy`);
+      await db.query(`ALTER TABLE market_data_daily RENAME TO market_data_daily_legacy`);
       console.warn(
         '[ensureSchemas] market_data_daily was a BASE TABLE — renamed to ' +
         'market_data_daily_legacy so the VIEW projecting `candles` can be created.'
@@ -212,7 +209,7 @@ export async function ensureSignalEngineSchemas(): Promise<void> {
 
   await db.query(
     `CREATE OR REPLACE VIEW market_data_daily AS
-       SELECT SUBSTRING_INDEX(instrument_key, '|', -1) AS symbol,
+       SELECT substring(instrument_key from '[^|]+$') AS symbol,
               instrument_key,
               ts,
               open,

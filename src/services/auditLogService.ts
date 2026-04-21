@@ -271,7 +271,8 @@ export async function logAuditEvent(
       `INSERT INTO audit_events
          (event_type, actor_id, actor_type, decision_id, portfolio_id, instrument_id,
           resource_type, resource_id, action, details, ip_address)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING id`,
       [
         event.eventType,
         event.actorId,

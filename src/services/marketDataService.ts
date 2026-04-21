@@ -165,9 +165,9 @@ export async function persistCandle(
     INSERT INTO candles
       (instrument_key, candle_type, interval_unit, ts, open, high, low, close, volume, oi)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE
-      open=VALUES(open), high=VALUES(high), low=VALUES(low),
-      close=VALUES(close), volume=VALUES(volume), oi=VALUES(oi)
+    ON CONFLICT (instrument_key, candle_type, interval_unit, ts) DO UPDATE SET
+      open=EXCLUDED.open, high=EXCLUDED.high, low=EXCLUDED.low,
+      close=EXCLUDED.close, volume=EXCLUDED.volume, oi=EXCLUDED.oi
   `, [instrumentKey, candleType, intervalUnit, ts, open, high, low, close, volume, oi]);
 }
 

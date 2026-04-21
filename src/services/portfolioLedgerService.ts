@@ -221,12 +221,12 @@ export async function savePortfolioSnapshot(portfolioId: number): Promise<void> 
     `INSERT INTO portfolio_snapshots
        (portfolio_id, snapshot_date, total_value, invested_value, pnl, pnl_pct, positions_count)
      VALUES (?, CURDATE(), ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       total_value = VALUES(total_value),
-       invested_value = VALUES(invested_value),
-       pnl = VALUES(pnl),
-       pnl_pct = VALUES(pnl_pct),
-       positions_count = VALUES(positions_count)`,
+     ON CONFLICT (portfolio_id, snapshot_date) DO UPDATE SET
+       total_value = EXCLUDED.total_value,
+       invested_value = EXCLUDED.invested_value,
+       pnl = EXCLUDED.pnl,
+       pnl_pct = EXCLUDED.pnl_pct,
+       positions_count = EXCLUDED.positions_count`,
     [portfolioId, pnl.currentValue, pnl.totalInvested, pnl.totalPnl, pnl.totalPnlPct, holdings.length],
   );
 

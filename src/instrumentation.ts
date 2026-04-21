@@ -81,8 +81,8 @@ export async function register() {
   // Print presence (true/false), never values — secrets stay out.
   log.info('Environment check', {
     NODE_ENV: process.env.NODE_ENV ?? 'unknown',
-    DATABASE_URL: !!process.env.DATABASE_URL,
-    MYSQL_HOST: !!process.env.MYSQL_HOST,
+    PGHOST: !!process.env.PGHOST,
+    POSTGRES_URL: !!process.env.POSTGRES_URL,
     SESSION_SECRET: !!process.env.SESSION_SECRET,
     REDIS_HOST: !!process.env.REDIS_HOST,
   });

@@ -13,6 +13,8 @@
 //    Child processes (spawned + supervised from this file)
 //      • quantorus365-scheduler           (long-running, auto-restart)
 //          tsx src/lib/workers/scheduler.ts
+//      • q365-news-scheduler              (long-running, auto-restart)
+//          tsx src/lib/workers/newsIngestionScheduler.ts
 //      • q365-manipulation-scan           (cron: 0 13 * * * UTC / 18:30 IST)
 //          tsx src/lib/workers/manipulationScannerCli.ts
 //      • q365-learning-scheduler          (cron: 0 15 * * * UTC / 20:30 IST)
@@ -176,6 +178,14 @@ function startAllWorkers() {
   registerWorker(
     'scheduler',
     'src/lib/workers/scheduler.ts',
+    { restartDelayMs: 5000, maxRestarts: 10 },
+  );
+
+  // Long-running — news ingestion scheduler. Has its own internal
+  // cron (every 30m during market hours, every 2h off-hours).
+  registerWorker(
+    'news-scheduler',
+    'src/lib/workers/newsIngestionScheduler.ts',
     { restartDelayMs: 5000, maxRestarts: 10 },
   );
 

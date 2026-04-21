@@ -297,7 +297,7 @@ export async function POST(req: NextRequest) {
          SET batch_id = ?
        WHERE generation_source = 'api:run-signal-engine:adapter'
          AND batch_id IS NULL
-         AND created_at >= FROM_UNIXTIME(?)`,
+         AND created_at >= to_timestamp(?)`,
       [batchId, Math.floor(start / 1000)],
     ).catch((err) => ({ affectedRows: -1, error: err?.message }));
     console.log('DB INSERT RESULT:', {

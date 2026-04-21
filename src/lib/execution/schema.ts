@@ -37,9 +37,9 @@ export async function ensureExecutionSchema(): Promise<void> {
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_exec_signals (
-      id              INT           NOT NULL AUTO_INCREMENT,
+      id              SERIAL PRIMARY KEY,
       symbol          VARCHAR(64)   NOT NULL,
-      side            ENUM('BUY','SELL') NOT NULL,
+      side            TEXT          NOT NULL CHECK (side IN ('BUY','SELL')),
       price           DECIMAL(12,4) NOT NULL,
       confidence      DECIMAL(6,2)  NULL,
       strategy        VARCHAR(64)   NULL,
@@ -49,21 +49,20 @@ export async function ensureExecutionSchema(): Promise<void> {
       volume          BIGINT        NULL,
       outcome         VARCHAR(32)   NOT NULL DEFAULT 'emitted',
       outcome_reason  VARCHAR(255)  NULL,
-      created_at      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (id),
-      INDEX idx_symbol_ts (symbol, created_at),
-      INDEX idx_outcome (outcome)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      created_at      TIMESTAMP     NOT NULL DEFAULT NOW()
+    )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_exec_signals_symbol_ts ON q365_exec_signals(symbol, created_at)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_exec_signals_outcome ON q365_exec_signals(outcome)`);
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_exec_trades (
-      id                INT           NOT NULL AUTO_INCREMENT,
+      id                SERIAL PRIMARY KEY,
       order_id          VARCHAR(64)   NOT NULL,
       parent_order_id   VARCHAR(64)   NULL,
       symbol            VARCHAR(64)   NOT NULL,
-      side              ENUM('BUY','SELL') NOT NULL,
-      role              ENUM('ENTRY','STOP','TARGET') NOT NULL DEFAULT 'ENTRY',
+      side              TEXT          NOT NULL CHECK (side IN ('BUY','SELL')),
+      role              TEXT          NOT NULL DEFAULT 'ENTRY' CHECK (role IN ('ENTRY','STOP','TARGET')),
       quantity          INT           NOT NULL,
       requested_price   DECIMAL(12,4) NULL,
       average_price     DECIMAL(12,4) NULL,
@@ -76,25 +75,24 @@ export async function ensureExecutionSchema(): Promise<void> {
       trigger_price     DECIMAL(12,4) NULL,
       position_id       INT           NULL,
       signal_id         INT           NULL,
-      dry_run           TINYINT(1)    NOT NULL DEFAULT 1,
+      dry_run           BOOLEAN       NOT NULL DEFAULT TRUE,
       error             TEXT          NULL,
-      placed_at         DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      exchange_ts       DATETIME      NULL,
-      updated_at        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-      PRIMARY KEY (id),
-      UNIQUE KEY uq_order_id (order_id),
-      INDEX idx_symbol (symbol),
-      INDEX idx_status (status),
-      INDEX idx_position (position_id),
-      INDEX idx_signal (signal_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      placed_at         TIMESTAMP     NOT NULL DEFAULT NOW(),
+      exchange_ts       TIMESTAMP     NULL,
+      updated_at        TIMESTAMP     NOT NULL DEFAULT NOW(),
+      UNIQUE (order_id)
+    )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_exec_trades_symbol ON q365_exec_trades(symbol)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_exec_trades_status ON q365_exec_trades(status)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_exec_trades_position ON q365_exec_trades(position_id)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_exec_trades_signal ON q365_exec_trades(signal_id)`);
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_exec_positions (
-      id                INT           NOT NULL AUTO_INCREMENT,
+      id                SERIAL PRIMARY KEY,
       symbol            VARCHAR(64)   NOT NULL,
-      side              ENUM('BUY','SELL') NOT NULL,
+      side              TEXT          NOT NULL CHECK (side IN ('BUY','SELL')),
       quantity          INT           NOT NULL,
       filled_quantity   INT           NOT NULL DEFAULT 0,
       requested_price   DECIMAL(12,4) NULL,
@@ -104,23 +102,22 @@ export async function ensureExecutionSchema(): Promise<void> {
       target_1          DECIMAL(12,4) NULL,
       pnl               DECIMAL(14,4) NULL,
       pnl_pct           DECIMAL(10,4) NULL,
-      status            ENUM('PENDING','OPEN','CLOSED','CANCELLED') NOT NULL DEFAULT 'PENDING',
+      status            TEXT          NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','OPEN','CLOSED','CANCELLED')),
       exit_reason       VARCHAR(32)   NULL,
       entry_order_id    VARCHAR(64)   NULL,
       stop_order_id     VARCHAR(64)   NULL,
       target_order_id   VARCHAR(64)   NULL,
       entry_signal_id   INT           NULL,
       strategy          VARCHAR(64)   NULL,
-      dry_run           TINYINT(1)    NOT NULL DEFAULT 1,
-      opened_at         DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      filled_at         DATETIME      NULL,
-      closed_at         DATETIME      NULL,
-      PRIMARY KEY (id),
-      INDEX idx_symbol_status (symbol, status),
-      INDEX idx_status (status),
-      INDEX idx_entry_order (entry_order_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      dry_run           BOOLEAN       NOT NULL DEFAULT TRUE,
+      opened_at         TIMESTAMP     NOT NULL DEFAULT NOW(),
+      filled_at         TIMESTAMP     NULL,
+      closed_at         TIMESTAMP     NULL
+    )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_exec_positions_symbol_status ON q365_exec_positions(symbol, status)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_exec_positions_status ON q365_exec_positions(status)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_exec_positions_entry_order ON q365_exec_positions(entry_order_id)`);
 
   schemaEnsured = true;
   console.log('[execution] schema ensured (signals/trades/positions)');

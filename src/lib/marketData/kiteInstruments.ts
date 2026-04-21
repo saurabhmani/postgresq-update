@@ -33,11 +33,14 @@ async function ensureSchema(): Promise<void> {
       segment           VARCHAR(32),
       exchange          VARCHAR(16),
       instrument_type   VARCHAR(16),
-      tick_size         DECIMAL(10,4),
-      lot_size          INT,
-      refreshed_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_tsym (tradingsymbol, exchange)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      tick_size         NUMERIC(10,4),
+      lot_size          INTEGER,
+      refreshed_at      TIMESTAMP    NOT NULL DEFAULT NOW()
+    )
+  `);
+  await db.query(`
+    CREATE INDEX IF NOT EXISTS idx_kite_instruments_tsym
+    ON kite_instruments (tradingsymbol, exchange)
   `);
   schemaEnsured = true;
 }
@@ -128,12 +131,12 @@ export async function refreshInstruments(force = false): Promise<number> {
       `INSERT INTO kite_instruments
          (instrument_token, tradingsymbol, exchange, segment, instrument_type, lot_size, refreshed_at)
        VALUES ${placeholders}
-       ON DUPLICATE KEY UPDATE
-         tradingsymbol = VALUES(tradingsymbol),
-         exchange      = VALUES(exchange),
-         segment       = VALUES(segment),
-         lot_size      = VALUES(lot_size),
-         refreshed_at  = VALUES(refreshed_at)`,
+       ON CONFLICT (instrument_token) DO UPDATE SET
+         tradingsymbol = EXCLUDED.tradingsymbol,
+         exchange      = EXCLUDED.exchange,
+         segment       = EXCLUDED.segment,
+         lot_size      = EXCLUDED.lot_size,
+         refreshed_at  = EXCLUDED.refreshed_at`,
       params,
     );
   }

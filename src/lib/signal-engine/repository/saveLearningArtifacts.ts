@@ -138,36 +138,36 @@ export async function ensureLearningTables(): Promise<void> {
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_adaptive_recommendations (
-      id INT AUTO_INCREMENT PRIMARY KEY,
+      id SERIAL PRIMARY KEY,
       strategy_name VARCHAR(50) NOT NULL,
       regime VARCHAR(30) NOT NULL,
       volatility_state VARCHAR(30),
       sector VARCHAR(50),
       environment_fit VARCHAR(30) NOT NULL,
-      recommended_modifier INT NOT NULL DEFAULT 0,
+      recommended_modifier INTEGER NOT NULL DEFAULT 0,
       reason TEXT,
-      sample_size INT NOT NULL DEFAULT 0,
+      sample_size INTEGER NOT NULL DEFAULT 0,
       evidence_strength VARCHAR(20) NOT NULL,
-      computed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_adaptive_strategy (strategy_name),
-      INDEX idx_adaptive_regime (regime),
-      INDEX idx_adaptive_computed (computed_at)
+      computed_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_adaptive_recommendations_strategy ON q365_adaptive_recommendations(strategy_name)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_adaptive_recommendations_regime ON q365_adaptive_recommendations(regime)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_adaptive_recommendations_computed ON q365_adaptive_recommendations(computed_at)`);
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS q365_learning_job_runs (
-      id INT AUTO_INCREMENT PRIMARY KEY,
+      id SERIAL PRIMARY KEY,
       job_name VARCHAR(60) NOT NULL,
       status VARCHAR(20) NOT NULL,
-      duration_ms INT NOT NULL DEFAULT 0,
-      counts_json JSON,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      counts_json JSONB,
       error_msg TEXT,
-      run_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_ljr_job (job_name),
-      INDEX idx_ljr_run_at (run_at)
+      run_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_learning_job_runs_job ON q365_learning_job_runs(job_name)`);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_q365_learning_job_runs_run_at ON q365_learning_job_runs(run_at)`);
 
   _learningMigrated = true;
 }

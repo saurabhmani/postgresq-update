@@ -267,7 +267,7 @@ async function buildFreshnessProbe(rows: any[]) {
   let candleLatest: number | null = null;
   try {
     const r = await db.query(
-      `SELECT UNIX_TIMESTAMP(MAX(ts)) AS ts FROM market_data_daily`,
+      `SELECT EXTRACT(EPOCH FROM MAX(ts))::bigint AS ts FROM market_data_daily`,
     );
     const raw = (r.rows[0] as any)?.ts;
     candleLatest = raw ? Number(raw) * 1000 : null;
@@ -342,7 +342,7 @@ export async function GET(req: NextRequest) {
   if (forceRefresh && (action === 'top' || action === 'all')) {
     try {
       const { rows: freshRows } = await db.query(
-        `SELECT UNIX_TIMESTAMP(MAX(generated_at)) AS ts
+        `SELECT EXTRACT(EPOCH FROM MAX(generated_at))::bigint AS ts
          FROM q365_signals
          WHERE status IN ('active','watchlist','flagged')`
       );

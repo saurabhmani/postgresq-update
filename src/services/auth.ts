@@ -28,14 +28,8 @@ export async function loginUser(email: string, password: string): Promise<{
   const valid = await bcrypt.compare(password, user.password_hash);
   if (!valid) {
     const attempts = user.failed_login_attempts + 1;
-    // MySQL DATETIME rejects ISO 8601 with the trailing 'Z' (22007
-    // truncated value). Format as 'YYYY-MM-DD HH:MM:SS' which MySQL
-    // accepts directly.
     const lockUntil = attempts >= MAX_ATTEMPTS
       ? new Date(Date.now() + LOCK_MINUTES * 60 * 1000)
-          .toISOString()
-          .slice(0, 19)
-          .replace('T', ' ')
       : null;
     await db.query(
       `UPDATE users SET failed_login_attempts=?, locked_until=? WHERE id=?`,
@@ -77,12 +71,11 @@ export async function registerUser(
   const hash = await bcrypt.hash(password, 12);
   const result = await db.query(
     `INSERT INTO users (email, password_hash, name, role, is_active, created_at)
-     VALUES (?, ?, ?, 'user', TRUE, NOW())`,
+     VALUES (?, ?, ?, 'user', TRUE, NOW())
+     RETURNING id`,
     [emailLower, hash, name.trim()],
   );
 
-  // db.query returns { rows: [], insertId, affectedRows } for INSERTs.
-  // rows is always empty for INSERT — read insertId from the envelope.
   const insertId = result.insertId;
   if (!insertId) return { error: 'Registration failed' };
 
@@ -99,12 +92,10 @@ export async function registerUser(
 export async function createSession(userId: number, device?: string, ip?: string): Promise<string> {
   const token    = randomBytes(48).toString('hex');
   const expiresAt = new Date(Date.now() + SESSION_MAX_AGE * 1000);
-  // Ensure userId is integer (MySQL strict mode) and use ISO string for datetime
   const uid = typeof userId === 'number' ? userId : parseInt(String(userId), 10);
-  const expiresStr = expiresAt.toISOString().slice(0, 19).replace('T', ' ');
   const r = await db.query(
-    `INSERT INTO user_sessions (user_id, token, device, ip_address, expires_at) VALUES (?,?,?,?,?)`,
-    [uid, token, device || null, ip || null, expiresStr]
+    `INSERT INTO user_sessions (user_id, token, device, ip_address, expires_at) VALUES (?,?,?,?,?) RETURNING id`,
+    [uid, token, device || null, ip || null, expiresAt]
   );
   console.log(`[AUTH] Session Created: ${uid}  insertId=${r.insertId ?? 'undefined'}`);
   if (!r.insertId) console.error('[AUTH] ❌ user_sessions INSERT returned no insertId');

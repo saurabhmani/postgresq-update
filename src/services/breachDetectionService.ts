@@ -215,10 +215,10 @@ export async function runMonitoringChecks(portfolioId: number): Promise<Monitori
         `INSERT INTO portfolio_breaches
            (portfolio_id, category, severity, metric, current_value, threshold, message, source, detected_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
-         ON DUPLICATE KEY UPDATE
-           current_value = VALUES(current_value),
-           severity = VALUES(severity),
-           message = VALUES(message),
+         ON CONFLICT (portfolio_id, metric) DO UPDATE SET
+           current_value = EXCLUDED.current_value,
+           severity = EXCLUDED.severity,
+           message = EXCLUDED.message,
            detected_at = NOW()`,
         [b.portfolioId, b.category, b.severity, b.metric, b.currentValue, b.threshold, b.message, b.source],
       );

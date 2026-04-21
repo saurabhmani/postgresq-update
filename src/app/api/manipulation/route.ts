@@ -168,7 +168,7 @@ export async function POST(req: NextRequest) {
     const { rows: topRows } = await db.query<any>(
       `SELECT id, symbol, event_type, severity, score, status, event_date, evidence_json
          FROM q365_manipulation_events
-        WHERE created_at >= FROM_UNIXTIME(?)
+        WHERE created_at >= to_timestamp(?)
         ORDER BY score DESC
         LIMIT 50`,
       [Math.floor(startMs / 1000)],

@@ -109,7 +109,7 @@ export async function checkCandleFreshness(
 
   try {
     const r = await db.query(
-      `SELECT UNIX_TIMESTAMP(MAX(ts)) AS ts FROM market_data_daily`,
+      `SELECT EXTRACT(EPOCH FROM MAX(ts))::bigint AS ts FROM market_data_daily`,
     );
     const raw = (r.rows[0] as { ts: number | string | null } | undefined)?.ts;
 

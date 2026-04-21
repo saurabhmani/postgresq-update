@@ -84,13 +84,13 @@ export async function getActiveSignals(limit = 50): Promise<any[]> {
         mp.reason               AS m_reason
       FROM q365_signals s
       LEFT JOIN q365_manipulation_snapshots ms
-        ON ms.symbol COLLATE utf8mb4_unicode_ci = s.symbol COLLATE utf8mb4_unicode_ci
+        ON ms.symbol = s.symbol
         AND ms.snapshot_date = (
           SELECT MAX(snapshot_date) FROM q365_manipulation_snapshots
-          WHERE symbol COLLATE utf8mb4_unicode_ci = s.symbol COLLATE utf8mb4_unicode_ci
+          WHERE symbol = s.symbol
         )
       LEFT JOIN q365_manipulation_penalties mp
-        ON mp.signal_id COLLATE utf8mb4_unicode_ci = CAST(s.id AS CHAR) COLLATE utf8mb4_unicode_ci
+        ON mp.signal_id::TEXT = s.id::TEXT
       WHERE s.status IN ('active', 'watchlist', 'flagged')
       ORDER BY s.opportunity_score DESC
       LIMIT ?
